@@ -15,6 +15,7 @@ import pytest
 from autotrainer.core import RawValueHolder
 from autotrainer.core.message.message_handler import CommandResult
 from autotrainer.core.observable_object import ObservableObject
+from autotrainer.core.testing import SimulatePerfNow
 from autotrainer.core import RawValueHolder, get_perf_now
 
 from autotrainer.core.message import SystemStatusMessageKind, SystemCommandKind
@@ -643,13 +644,14 @@ def _hold_tare(device, monkeypatch) -> _HeldTare:
     return held
 
 
-def _record_tares(device, monkeypatch) -> List[float]:
+def _record_tares(device, monkeypatch) -> List[Tuple[float, float]]:
+    """Record (perf_c, effective cooldown) at each hardware tare."""
     iface = device.device_interface
     orig_tare = iface.tare_load_cell
-    calls: List[float] = []
+    calls: List[Tuple[float, float]] = []
 
     def recording_tare() -> bool:
-        calls.append(get_perf_now())
+        calls.append((get_perf_now(), device._tare_cooldown_duration()))  # noqa
         return orig_tare()
 
     monkeypatch.setattr(iface, "tare_load_cell", recording_tare)
@@ -787,21 +789,21 @@ def test_old_firmware_tare_nack_counts_as_completion(device, device_conn, monkey
     _assert_no_ack(ack_results)
 
 
-def test_sustained_tare_requests_reach_hardware_at_most_once_per_cooldown(
-    device, device_conn, monkeypatch, ack_results
-):
+def test_sustained_tare_requests_back_off_to_the_max_cooldown(device, device_conn, monkeypatch, ack_results):
     calls = _record_tares(device, monkeypatch)
-    cooldown = 0.5
-    device.default_tare_cooldown_duration = cooldown
-    request_count = 16
+    device.default_tare_cooldown_duration = 0.25
+    device.max_tare_cooldown_duration = 1.0
+    request_count = 30
     for _idx in range(request_count):
         _send_tare(device, uuid.uuid4())
-        time.sleep(0.125)
+        time.sleep(0.1)
     acks = _take_acks(ack_results, request_count)
 
-    assert len(calls) >= 2
-    gaps = [later - earlier for earlier, later in zip(calls, calls[1:])]
-    assert all(gap >= cooldown for gap in gaps), gaps
+    assert len(calls) >= 2, calls
+    for (earlier_perf_c, earlier_cooldown), (later_perf_c, later_cooldown) in zip(calls, calls[1:]):
+        assert later_perf_c - earlier_perf_c >= earlier_cooldown, calls
+        assert later_cooldown >= earlier_cooldown, calls
+    assert calls[-1][1] == 1.0, calls
     assert sum(1 for _token, result in acks if not result.skipped) == len(calls)
 
 
@@ -847,6 +849,7 @@ def test_handler_start_answers_leftover_tare(device, device_conn, ack_results):
     device.disconnect()
     device._tare_gate.admitted = _AdmittedTareToken(ctx_a)  # noqa
     device._tare_gate.coalesced_contexts = [ctx_b]  # noqa
+    device._tare_gate.backoff_cooldown_duration = 12  # noqa
 
     device.connect()
     acks = dict(_take_acks(ack_results, 2))
@@ -856,3 +859,153 @@ def test_handler_start_answers_leftover_tare(device, device_conn, ack_results):
     assert not acks[ctx_a].skipped
     assert acks[ctx_b].skipped
     assert device._tare_gate.admitted is None  # noqa
+    assert device._tare_gate.backoff_cooldown_duration == 12  # noqa
+
+
+@pytest.fixture
+def gate_device(mock_get_perf_now) -> CanDevice:
+    # Never connected: no command handler thread runs, so the test thread is the gate's only user, and get_perf_now()
+    # is the simulated clock.
+    return CanDevice(api=DeviceApi(), force_emulation=True)
+
+
+@pytest.fixture
+def gate_acks(gate_device) -> List[Tuple[Any, CommandResult]]:
+    acks = []
+
+    def collect(kind, data):
+        if kind == SystemStatusMessageKind.ACKNOWLEDGE:
+            acks.append((data[0], data[2]))
+
+    gate_device.api.message_callback += collect
+    return acks
+
+
+def _gate_tare(device: CanDevice, ctx, clock: SimulatePerfNow, duration: float = 0.1):
+    """Admit ctx, then end its tare `duration` seconds later, as the command handler does."""
+    token = device._admit_tare_request(ctx)  # noqa
+    assert token is not None, f"tare request {ctx} was not admitted"
+    clock.increase_simulate_perf_now(duration)
+    device._acknowledge_command(token)  # noqa
+
+
+def _gate_skips(device: CanDevice, *contexts) -> List[float]:
+    """Send requests the gate must not admit; return the effective cooldown after each one."""
+    cooldowns = []
+    for ctx in contexts:
+        assert device._admit_tare_request(ctx) is None, f"tare request {ctx} was admitted"  # noqa
+        cooldowns.append(device._tare_cooldown_duration())  # noqa
+    return cooldowns
+
+
+def _ack_outcomes(acks: List[Tuple[Any, CommandResult]]) -> List[Tuple[Any, bool, bool]]:
+    return [(token, result.succeeded, result.skipped) for token, result in acks]
+
+
+def test_each_skipped_tare_request_doubles_the_cooldown_up_to_the_max(
+    gate_device, mock_get_perf_now, gate_acks, caplog
+):
+    clock = mock_get_perf_now
+    assert (
+        CanDevice.default_tare_cooldown_duration,
+        CanDevice.max_tare_cooldown_duration,
+        CanDevice.tare_cooldown_reset_quiet_duration,
+    ) == (3, 15, 60)
+    with caplog.at_level(logging.DEBUG):
+        _gate_tare(gate_device, "a", clock)
+        clock.increase_simulate_perf_now(0.5)
+        assert _gate_skips(gate_device, "b", None, "c", "d") == [6, 12, 15, 15]
+
+    assert _ack_outcomes(gate_acks) == [
+        ("a", True, False), ("b", True, True), ("c", True, True), ("d", True, True),
+    ]
+    assert_lines_in_logs(
+        ["tare cooldown raised to 6.0s", "tare cooldown raised to 12.0s", "tare cooldown raised to 15.0s"], caplog
+    )
+    assert caplog.text.count("tare cooldown raised") == 3
+
+
+def test_escalated_tare_cooldown_extends_the_current_window_and_holds(gate_device, mock_get_perf_now):
+    clock = mock_get_perf_now
+    _gate_tare(gate_device, "a", clock)
+    clock.increase_simulate_perf_now(0.5)
+    assert _gate_skips(gate_device, "b") == [6]
+
+    clock.increase_simulate_perf_now(3.5)
+    assert _gate_skips(gate_device, "c") == [12]
+
+    clock.increase_simulate_perf_now(8.5)
+    _gate_tare(gate_device, "d", clock)
+    assert gate_device._tare_cooldown_duration() == 12  # noqa
+
+    clock.increase_simulate_perf_now(7)
+    assert _gate_skips(gate_device, "e") == [15]
+
+
+def test_tare_cooldown_resets_after_quiet_interval(gate_device, mock_get_perf_now, caplog):
+    clock = mock_get_perf_now
+    _gate_tare(gate_device, "a", clock)
+    clock.increase_simulate_perf_now(0.5)
+    assert _gate_skips(gate_device, "b", "c", "d") == [6, 12, 15]
+
+    with caplog.at_level(logging.DEBUG):
+        clock.increase_simulate_perf_now(61)
+        _gate_tare(gate_device, "e", clock)
+    assert gate_device._tare_cooldown_duration() == 3  # noqa
+    assert "tare cooldown reset to 3.0s" in caplog.text
+
+    clock.increase_simulate_perf_now(3.5)
+    _gate_tare(gate_device, "f", clock)
+
+
+def test_skipped_tare_request_restarts_the_quiet_interval(gate_device, mock_get_perf_now):
+    clock = mock_get_perf_now
+    _gate_tare(gate_device, "a", clock)
+    clock.increase_simulate_perf_now(0.5)
+    assert _gate_skips(gate_device, "b", "c", "d") == [6, 12, 15]
+
+    clock.increase_simulate_perf_now(14)
+    assert _gate_skips(gate_device, "s") == [15]
+
+    clock.increase_simulate_perf_now(50)
+    _gate_tare(gate_device, "r", clock)
+    assert gate_device._tare_cooldown_duration() == 15  # noqa
+
+    clock.increase_simulate_perf_now(5)
+    assert _gate_skips(gate_device, "t") == [15]
+
+
+def test_merged_tare_request_restarts_the_quiet_interval_without_escalating(gate_device, mock_get_perf_now, gate_acks):
+    clock = mock_get_perf_now
+    gate_device.tare_cooldown_reset_quiet_duration = 20
+    _gate_tare(gate_device, "a", clock)
+    clock.increase_simulate_perf_now(0.5)
+    assert _gate_skips(gate_device, "b") == [6]
+
+    clock.increase_simulate_perf_now(6)
+    pending = gate_device._admit_tare_request("p")  # noqa
+    assert pending is not None
+
+    clock.increase_simulate_perf_now(10)
+    assert gate_device._admit_tare_request("m") is None  # noqa
+    assert gate_device._tare_gate.coalesced_contexts == ["m"]  # noqa
+    assert gate_device._tare_cooldown_duration() == 6  # noqa
+
+    clock.increase_simulate_perf_now(0.1)
+    gate_device._acknowledge_command(pending)  # noqa
+    assert _ack_outcomes(gate_acks[-2:]) == [("p", True, False), ("m", True, True)]
+
+    clock.increase_simulate_perf_now(15.5)
+    _gate_tare(gate_device, "q", clock)
+    assert gate_device._tare_cooldown_duration() == 6  # noqa
+
+
+def test_tare_cooldown_never_drops_below_the_default(gate_device, mock_get_perf_now):
+    clock = mock_get_perf_now
+    gate_device.default_tare_cooldown_duration = 20
+    _gate_tare(gate_device, "a", clock)
+    clock.increase_simulate_perf_now(0.5)
+    assert _gate_skips(gate_device, "b") == [20]
+
+    clock.increase_simulate_perf_now(10)
+    assert _gate_skips(gate_device, "c") == [20]

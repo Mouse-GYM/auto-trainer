@@ -185,7 +185,11 @@ class _AdmittedTareToken:
 class _TareGate:
     admitted: Optional[_AdmittedTareToken] = None
     coalesced_contexts: List[Any] = dataclasses.field(default_factory=list)
-    cooldown_end_perf_c: float = -math.inf
+    last_tare_end_perf_c: float = -math.inf
+    last_request_perf_c: float = -math.inf
+    # None while not backed off, so the device's default_tare_cooldown_duration applies, even when overridden per
+    # instance after construction
+    backoff_cooldown_duration: Optional[float] = None
 
 
 def _make_proc_access(name: str):
@@ -210,9 +214,14 @@ class CanDevice(Device):
 
     default_command_write_failed_repeat_count: int = 3
     default_command_ack_timeout_duration: float = 3  # seconds
-    default_tare_cooldown_duration: float = 3  # seconds, from the end of one tare to the earliest next one
-    # Must stay above the auto-tare monitor's re-trigger interval (~2.6 s with its 2.0 s buffer), or the monitor's
-    # reaction to its own tare gets through as a second hardware tare.
+    # Tare cooldown, in seconds: no tare is sent until the cooldown has passed since the previous tare ended. Each
+    # request skipped by the cooldown doubles it, up to the max, and it returns to the default once no tare request
+    # has arrived for the reset duration.
+    # The default must stay above the auto-tare monitor's re-trigger interval (~2.6 s with its 2.0 s buffer), or the
+    # monitor's reaction to its own tare gets through as a second hardware tare.
+    default_tare_cooldown_duration: float = 3
+    max_tare_cooldown_duration: float = 15
+    tare_cooldown_reset_quiet_duration: float = 60
 
     default_command_ack_timeout_repeat_count: int = 3
     default_max_failed_command_count: int = 1  # failed command is command with uuid having been NACKed
@@ -367,16 +376,33 @@ class CanDevice(Device):
             board.last_command_is_tare = True
         return success
 
+    def _tare_cooldown_duration(self) -> float:
+        backoff = self._tare_gate.backoff_cooldown_duration
+        return self.default_tare_cooldown_duration if backoff is None else backoff
+
     def _admit_tare_request(self, ctx) -> Optional[_AdmittedTareToken]:
         """Return the token to dispatch this tare under, or None when the request was merged or skipped."""
         gate = self._tare_gate
+        now = get_perf_now()
+        quiet_duration = now - gate.last_request_perf_c
+        gate.last_request_perf_c = now
+        if gate.backoff_cooldown_duration is not None and quiet_duration >= self.tare_cooldown_reset_quiet_duration:
+            gate.backoff_cooldown_duration = None
+            logger.verbose("tare cooldown reset to %.1fs after %.1fs without tare requests",
+                           self.default_tare_cooldown_duration, quiet_duration)
         if gate.admitted is not None:
             logger.verbose("skipping tare request ctx=%s: merged into pending %s", ctx, gate.admitted)
             gate.coalesced_contexts.append(ctx)
             return None
-        cooldown_left = gate.cooldown_end_perf_c - get_perf_now()
-        if cooldown_left > 0:
-            logger.verbose("skipping tare request ctx=%s: %.2fs of tare cooldown left", ctx, cooldown_left)
+        cooldown = self._tare_cooldown_duration()
+        if now < gate.last_tare_end_perf_c + cooldown:
+            # not min() alone: that would cut a default already above the max (tests use 60 s) down to the max
+            if cooldown < self.max_tare_cooldown_duration:
+                cooldown = min(cooldown * 2, self.max_tare_cooldown_duration)
+                gate.backoff_cooldown_duration = cooldown
+                logger.verbose("tare cooldown raised to %.1fs", cooldown)
+            logger.verbose("skipping tare request ctx=%s: %.2fs of tare cooldown left",
+                           ctx, gate.last_tare_end_perf_c + cooldown - now)
             if ctx is not None:
                 self._acknowledge_command(ctx, error=None, skipped=True)
             return None
@@ -738,9 +764,9 @@ class CanDevice(Device):
         if token is gate.admitted:
             coalesced_contexts, gate.coalesced_contexts = gate.coalesced_contexts, []
             gate.admitted = None
-            gate.cooldown_end_perf_c = get_perf_now() + self.default_tare_cooldown_duration
+            gate.last_tare_end_perf_c = get_perf_now()
             logger.verbose("%s ended (error=%s): answering %s merged request(s), cooldown %.1fs",
-                           token, error, len(coalesced_contexts), self.default_tare_cooldown_duration)
+                           token, error, len(coalesced_contexts), self._tare_cooldown_duration())
         else:
             logger.warning("acknowledging %s, which is not the pending tare %s", token, gate.admitted)
         if token.ctx is not None:
