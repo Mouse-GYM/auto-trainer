@@ -36,7 +36,8 @@ from autotrainer.api import (
     ApiEventKind,
     build_event,
 )
-from autotrainer.api.event import DayStartedContext, ApplicationModeContext, TrainingModeContext
+from autotrainer.api.event import DayStartedContext, ApplicationModeContext, TrainingModeContext, \
+    TrainingPhaseContext, TrainingPlanContext
 from autotrainer.api import ApiSystemStatus, ApiDetectorKind, ApiProjectStatus, \
     ApiAlarmStatus, ApiDetectorStatus, ApiTunnelDeviceStatus, ApiPelletDeviceStatus, ApiTrainingMode, \
     ApiSystemConfiguration, ApiApplicationMode, ApiCommand, ApiCommandRequestErrorKind, ApiEmergencyStopReason, \
@@ -745,7 +746,7 @@ class AppModel(ObservableObject):
         self.current_day_changed(new_day)
         #
         day_path = prj.get_day_path(when=today_midnight)[0]
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.dayStarted,
             DayStartedContext(date=today_midnight.timestamp(), day_path=day_path)))
 
@@ -851,7 +852,7 @@ class AppModel(ObservableObject):
         if algo_status is not None:
             self._behavior.algorithm.status = algo_status
         # before property_changed: a raising in-process handler must not suppress the event for a change already made
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.applicationModeChanged, ApplicationModeContext(mode=app_status_to_api_app_mode(status))))
         self.property_changed(self.Props.STATUS, status, prev)
         self._refresh_can_reload_hw_config()
@@ -1125,9 +1126,9 @@ class AppModel(ObservableObject):
             model.project = project
         self._analysis.project_info = project
         if project is None:
-            self._event_manager.post_event_content(ApiEventKind.projectChanged, data=None)
+            self._event_manager.post_event(build_event(ApiEventKind.projectChanged, None))
         else:
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.projectChanged,
                 {
                     "root": project.root,
@@ -1304,7 +1305,7 @@ class AppModel(ObservableObject):
         ))
         self._preferences.selected_animal = "" if animal is None else animal.name
         self._on_property_changed(self.Props.SELECTED_ANIMAL, animal, previous_animal)
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.animalSelected, None if animal is None else animal.to_api_status()))
         analysis = self._behavior.analysis
         analysis.autoclamp_evasion_detector.pellets_consumed = (
@@ -1386,7 +1387,7 @@ class AppModel(ObservableObject):
         if callback is not None:
             callback(True)
         self._on_property_changed(self.Props.TRAINING_MODE, mode, previous_mode)
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.trainingModeChanged,
             TrainingModeContext(training_mode=training_mode_to_api_training_mode(mode))))
         return True
@@ -1498,8 +1499,9 @@ class AppModel(ObservableObject):
         self._training_plan = plan
         self._training_plan_animal = animal
         self._on_property_changed(self.Props.TRAINING_PLAN, plan, previous_plan)
-        self._event_manager.post_event_content(
-            ApiEventKind.trainingPlanLoad, {'training_plan_id': None if plan is None else plan.plan_id})
+        self._event_manager.post_event(build_event(
+            ApiEventKind.trainingPlanLoad,
+            TrainingPlanContext(training_plan_id=None if plan is None else plan.plan_id)))
         if callback is not None:
             callback(True)
         return True
@@ -1646,8 +1648,8 @@ class AppModel(ObservableObject):
         self._attached_phase = phase
         if phase is not None:
             phase.property_changed += self._on_training_phase_property_changed
-            self._event_manager.post_event_content(
-                ApiEventKind.trainingPhaseEnter, {'training_phase_id': phase.phase_id})
+            self._event_manager.post_event(build_event(
+                ApiEventKind.trainingPhaseEnter, TrainingPhaseContext(training_phase_id=phase.phase_id)))
             logger.verbose("registered to phase %s property_changed", phase.phase_id)
 
     def _detach_training_plan(self):
@@ -1681,8 +1683,8 @@ class AppModel(ObservableObject):
             logger.debug("detaching from phase %s", phase.phase_id)
             phase.property_changed -= self._on_training_phase_property_changed
             self._attached_phase = None
-            self._event_manager.post_event_content(
-                ApiEventKind.trainingPhaseExit, {'training_phase_id': phase.phase_id})
+            self._event_manager.post_event(build_event(
+                ApiEventKind.trainingPhaseExit, TrainingPhaseContext(training_phase_id=phase.phase_id)))
 
     #
 
@@ -1708,7 +1710,7 @@ class AppModel(ObservableObject):
             logger.info("Adding new animal name=%s", name)
             animal = AnimalSubject(name=name)
             self.save_animal_metadata(animal, sender="add_animal")
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.animalCreated, animal.to_api_status()))
 
             # a new list, not an in-place append: the setter's change event needs old != new, and GET_ANIMALS reads
@@ -2754,7 +2756,7 @@ class AppModel(ObservableObject):
             prev, animal.target_y_limit = animal.target_y_limit, value
             if prev != value:
                 self.save_animal_metadata(animal, sender="pellet_shift_y_limit")
-                self._event_manager.post_api_event(build_event(
+                self._event_manager.post_event(build_event(
                     ApiEventKind.animalUpdated, animal.to_api_status()))
 
         elif name == props.CAGE_CLEAN_CONFIG:
@@ -2891,7 +2893,7 @@ class AppModel(ObservableObject):
         total_counts.reaches += result.total_reaches
         if day_changed or result.successful_reaches or result.food_consumed or result.total_reaches:
             self.save_animal_metadata(animal, sender="detection_result_ready")
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.animalUpdated, animal.to_api_status()))
 
     def _on_training_plan_property_changed(self, name, value, _):
@@ -2917,8 +2919,9 @@ class AppModel(ObservableObject):
         self.save_animal_metadata(animal, sender="plan-progress-updated")
         self.property_changed(self.Props.TRAINING_PLAN_PROP, None, None)
         phase = plan.current_phase
-        self._event_manager.post_event_content(
-            ApiEventKind.trainingProgressUpdate, dict(training_phase_id=None if phase is None else phase.phase_id))
+        self._event_manager.post_event(build_event(
+            ApiEventKind.trainingProgressUpdate,
+            TrainingPhaseContext(training_phase_id=None if phase is None else phase.phase_id)))
 
     def _on_training_phase_property_changed(self, name, value, _):
         logger.debug("phase prop: %s -> %s", name, value)
@@ -3271,7 +3274,7 @@ class AppModel(ObservableObject):
 
     def _send_api_system_status(self):
         system_status = self._make_api_system_status_payload()
-        self._event_manager.post_api_event(build_event(ApiEventKind.systemStatus, system_status))
+        self._event_manager.post_event(build_event(ApiEventKind.systemStatus, system_status))
 
     def _make_api_system_status_payload(self) -> ApiSystemStatus:
         hard = self._hardware

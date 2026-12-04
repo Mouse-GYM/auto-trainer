@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 import qtawesome as qta
 from autotrainer.api import ApiEmergencyStopReason, ApiEmergencyResumeReason
+from autotrainer.api.event import ReasonContext, build_event
 
 from autotrainer.core import EventManager, Offset3DTuple, AnimalSubject, SystemConfiguration, CameraConfiguration, \
     calculate_std_dev_manual, ProjectInfo, get_perf_now
@@ -129,7 +130,7 @@ class MainWindow(QMainWindow):
         super().__init__(None)
 
         self._default_event_manager = EventManager.default()
-        self._post_api_event = self._default_event_manager.post_event_content
+        self._post_api_event = self._default_event_manager.post_event
 
         self._orig_inference_analysis_feed = None
         self._orig_inference_analysis_process = None
@@ -521,10 +522,7 @@ class MainWindow(QMainWindow):
             or len(diamond_locs3d) < DIAMOND_TRIANGLE_MIN_DIAMONDS_FOR_SUCCESS
         ):
             self.calib_diamond_triangle_action.setEnabled(False)
-            self._post_api_event(
-                ApiEventKind.calibrationDcsFailed,
-                dict(reason="MissingData")
-            )
+            self._post_api_event(build_event(ApiEventKind.calibrationDcsFailed, ReasonContext(reason="MissingData")))
             box = QMessageBox()
             box.setWindowTitle("Please")
             box.setText(
@@ -582,7 +580,7 @@ class MainWindow(QMainWindow):
             if val >= DEFAULT_DIAMOND_TRIANGLE_NOISY_DISTANCE:
                 noisy = True
         if noisy:
-            self._post_api_event(ApiEventKind.calibrationDcsFailed, dict(reason="NoisyData"))
+            self._post_api_event(build_event(ApiEventKind.calibrationDcsFailed, ReasonContext(reason="NoisyData")))
             rsp = QMessageBox.warning(
                 self, "Confirmation", "The data is noisy, do you want retry longer ?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
@@ -592,7 +590,7 @@ class MainWindow(QMainWindow):
                                                    calib_duration=2 * DEFAULT_DIAMOND_TRIANGLE_CALIB_DURATION)
             return
         # success
-        self._post_api_event(ApiEventKind.calibrationDcsCompleted)
+        self._post_api_event(build_event(ApiEventKind.calibrationDcsCompleted))
         algo = app_model.behavior.algorithm
         save_path = algo.diamond_triangle_offset_config_path.expanduser()
         if save_path.exists():
@@ -831,11 +829,11 @@ class MainWindow(QMainWindow):
             app_model.status = prev_status
             logger.verbose("3d-calib thread joined, error=%s", error)
             if error is not None:
-                self._post_api_event(ApiEventKind.calibration3dFailed, dict(reason=str(error)))
+                self._post_api_event(build_event(ApiEventKind.calibration3dFailed, ReasonContext(reason=str(error))))
                 QMessageBox.warning(self, "3D calibration failed", f"Error received: {error}",
                                     QMessageBox.StandardButton.Ok)
                 return
-            self._post_api_event(ApiEventKind.calibration3dCompleted)
+            self._post_api_event(build_event(ApiEventKind.calibration3dCompleted))
             backup_path = None
             target_calib_dir = Path(self._preferences.configuration_location).joinpath(DEFAULT_3D_CALIB_DIR_NAME)
             if target_calib_dir.exists():

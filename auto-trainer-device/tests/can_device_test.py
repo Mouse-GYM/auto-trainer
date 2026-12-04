@@ -12,6 +12,7 @@ from unittest import mock
 
 import pytest
 
+from autotrainer.api import ApiEventKind
 from autotrainer.core import RawValueHolder
 from autotrainer.core.message.message_handler import CommandResult
 from autotrainer.core.observable_object import ObservableObject
@@ -583,6 +584,19 @@ def test_noop_action(caplog, device, device_conn, expected_tok, expected_tok_eve
         device.notify_message(SystemCommandKind.LOAD_PELLET, None, context=ctx)
     assert expected_tok_event.wait(0.5)  # should be almost immediate
     assert "executed noop for kind" in caplog.text
+
+
+def test_command_send_and_acknowledge_events(mock_event_manager, device, device_conn, expected_tok,
+                                             expected_tok_event):
+    ctx = uuid.uuid4()
+    expected_tok.value = ctx
+    device_conn.set_steps_procedure("load_pellet", MotorSteps("load_pellet", [dict(type="predefined", value="noop")]))
+    device_conn.send_message(SystemCommandKind.LOAD_PELLET, None, context=ctx)
+    assert expected_tok_event.wait(0.5)
+    posted = [call.args[0] for call in mock_event_manager.post_event.call_args_list]
+    # connecting posts deviceCommandSend events of its own, with no context
+    assert {"context": ctx} in [info.context for info in posted if info.kind == ApiEventKind.deviceCommandSend]
+    assert {"context": ctx} in [info.context for info in posted if info.kind == ApiEventKind.deviceCommandAcknowledge]
 
 
 @pytest.fixture

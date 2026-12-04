@@ -18,7 +18,8 @@ from typing import Optional, Tuple, ClassVar, Any, Dict, Deque, List
 from typing import Callable
 
 from autotrainer.api.event import AnalysisTrialContext, ProjectTrialChangedContext, TrialStartedContext, \
-    TrialEndedContext, TrialReachEventsContext, SessionTrialContext
+    TrialEndedContext, TrialReachEventsContext, SessionTrialContext, CountChangeContext, DelayContext, \
+    FrequencyContext, IntensityContext, IsEnabledContext
 from typing_extensions import Self
 
 from autotrainer.api import ApiEventKind, build_event
@@ -535,9 +536,9 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         prev, self._algo_paused = self._algo_paused, value
         if value == prev:
             return
-        self._event_manager.post_event_content(
+        self._event_manager.post_event(build_event(
             ApiEventKind.algorithmPause if value
-            else ApiEventKind.algorithmResume)
+            else ApiEventKind.algorithmResume))
         if value and not prev:
             self._algo_paused_perf_t = get_perf_now()
         self._on_property_changed(BehaviorAlgoProps.ALGO_PAUSED, value, prev)
@@ -704,7 +705,8 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         prev, self._head_fixation_enabled = self._head_fixation_enabled, value
         if value != prev:
             logger.info("auto-clamp enabled changed to: %s", self._head_fixation_enabled)
-            self._event_manager.post_event_content(ApiEventKind.autoClampEnabledChanged, data=dict(is_enabled=value))
+            self._event_manager.post_event(
+                build_event(ApiEventKind.autoClampEnabledChanged, IsEnabledContext(is_enabled=value)))
             self._on_property_changed(BehaviorAlgoProps.HEAD_FIXATION_ENABLED, value, prev)
 
     @property
@@ -754,8 +756,8 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         if value != prev:
             # prop unused
             #     self._on_property_changed(BehaviorAlgoProps.AUTO_CLAMP_INTENSITY, value, prev)
-            self._event_manager.post_event_content(
-                ApiEventKind.autoClampIntensityChanged, data=dict(intensity=value))
+            self._event_manager.post_event(build_event(
+                ApiEventKind.autoClampIntensityChanged, IntensityContext(intensity=value)))
 
     @property
     def auto_clamp_release_tone_freq(self) -> int:
@@ -769,8 +771,8 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         if value != prev:
             # prop unused
             # self._on_property_changed("auto_clamp_release_tone_freq", value, prev)
-            self._event_manager.post_event_content(ApiEventKind.autoClampReleaseToneFreqChanged,
-                                                   data=dict(frequency=value))
+            self._event_manager.post_event(build_event(ApiEventKind.autoClampReleaseToneFreqChanged,
+                                                       FrequencyContext(frequency=value)))
 
     @property
     def auto_clamp_release_tone_delay(self) -> float:
@@ -783,8 +785,8 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         if value != prev:
             # prop unused
             # self._on_property_changed("auto_clamp_release_tone_delay", value, prev)
-            self._event_manager.post_event_content(ApiEventKind.autoClampReleaseDelayChanged,
-                                                   data=dict(delay=value))
+            self._event_manager.post_event(build_event(ApiEventKind.autoClampReleaseDelayChanged,
+                                                       DelayContext(delay=value)))
 
     @property
     def auto_clamp_release_load_count(self) -> int:
@@ -949,12 +951,12 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         self.pellet_consumed_total += increment
         if increment:
             self.pellets_consumed_evt(increment)
-            self._event_manager.post_event_content(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.pelletConsumedCountChanged,
-                data=dict(change=increment, count=self._pellets_consumed_total))
-            self._event_manager.post_event_content(
+                CountChangeContext(change=increment, count=self._pellets_consumed_total)))
+            self._event_manager.post_event(build_event(
                 ApiEventKind.dayPelletConsumedCountChanged,
-                data=dict(change=increment, count=self._pellets_consumed_day))
+                CountChangeContext(change=increment, count=self._pellets_consumed_day)))
 
     @property
     def pellets_presented_day(self):
@@ -980,12 +982,12 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         self.pellets_presented_total += increment
         if increment:
             self.pellets_presented_evt(increment)
-            self._event_manager.post_event_content(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.pelletPresentedCountChanged,
-                data=dict(change=increment, count=self._pellets_presented_total))
-            self._event_manager.post_event_content(
+                CountChangeContext(change=increment, count=self._pellets_presented_total)))
+            self._event_manager.post_event(build_event(
                 ApiEventKind.dayPelletPresentedCountChanged,
-                data=dict(change=increment, count=self._pellets_presented_day))
+                CountChangeContext(change=increment, count=self._pellets_presented_day)))
 
     @property
     def pellet_reaches_day(self):
@@ -1011,12 +1013,12 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         self.pellet_reaches_total += increment
         if increment:
             self.total_reaches_evt(increment)
-            self._event_manager.post_event_content(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.reachCountChanged,
-                data=dict(change=increment, count=self._reaches_total))
-            self._event_manager.post_event_content(
+                CountChangeContext(change=increment, count=self._reaches_total)))
+            self._event_manager.post_event(build_event(
                 ApiEventKind.dayReachCountChanged,
-                data=dict(change=increment, count=self._reaches_day))
+                CountChangeContext(change=increment, count=self._reaches_day)))
 
     @property
     def successful_reaches_day(self):
@@ -1042,12 +1044,12 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         self.successful_reaches_total += increment
         if increment:
             self.successful_reaches_evt(increment)
-            self._event_manager.post_event_content(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.successfulReachesCountChanged,
-                data=dict(change=increment, count=self._successful_reaches_total))
-            self._event_manager.post_event_content(
+                CountChangeContext(change=increment, count=self._successful_reaches_total)))
+            self._event_manager.post_event(build_event(
                 ApiEventKind.daySuccessfulReachesCountChanged,
-                data=dict(change=increment, count=self._successful_reaches_day))
+                CountChangeContext(change=increment, count=self._successful_reaches_day)))
     #
 
     @property
@@ -1143,7 +1145,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         self.reset_trial_pellet_count()
 
         project.calculate_next_trial_index()
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.projectTrialChanged,
             ProjectTrialChangedContext(root=project.root, session_id=project.session_id, trial_id=project.trial)))
 
@@ -1162,7 +1164,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
 
         self.trial_starting()
 
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.trialStarted,
             TrialStartedContext(session_id=project.session_id, trial_id=project.trial, reason=reason)))
 
@@ -1194,7 +1196,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         # but must be at least before self.trial_ending() here after, given test_covered_load_cycle rely on that atm.
         self._stop_trial_reason = reason
         post_trigger_enable(self, False)  # tells cameras processes to stop recording - ASYNC
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.trialCaptureEnded,
             SessionTrialContext(session_id=self._project_info.session_id, trial_id=self._project_info.trial)))
         with self.set_allow_reentrant(True):
@@ -1208,7 +1210,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         """
         logger.notice("trial ending: %s ; project=%s", result, project)
         if result != CaptureAnalysisResult.ANALYSIS_DELAYED:
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.trialEnded,
                 TrialEndedContext(session_id=project.session_id, trial_id=project.trial, result=result)))
             self.trial_ending(project, result)
@@ -1402,11 +1404,11 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
         #
         prj = self._project_info
         if prev_right_hand_seen != get_seen(SceneElement.R_Hand):
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.trialRightHandSeen,
                 AnalysisTrialContext(session_id=prj.session_id, trial_id=prj.trial, batch_id=prj.batch_id)))
         if prev_pellet_seen != get_seen(SceneElement.Pellet):
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.trialPelletSeen,
                 AnalysisTrialContext(session_id=prj.session_id, trial_id=prj.trial, batch_id=prj.batch_id)))
 
@@ -1440,7 +1442,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
                 prj = self._project_info
                 # property currently unused:
                 self._on_property_changed(BehaviorAlgoProps.TRIAL_MOUSE_SEEN, True, False)
-                self._event_manager.post_api_event(build_event(
+                self._event_manager.post_event(build_event(
                     ApiEventKind.trialAnimalSeen,
                     AnalysisTrialContext(session_id=prj.session_id, trial_id=prj.trial, batch_id=prj.batch_id)))
 
@@ -1605,7 +1607,7 @@ class BehaviorAlgorithm(ObservableObject, BehaviorAlgorithmProtocol):
 
     def set_previous_intertrial_analysis_rsp(self, project: ProjectInfo, res: IntertrialResponse):
         self._previous_intertrial_analysis_rsp = (project, res)
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.trialReachEvents,
             TrialReachEventsContext(session_id=project.session_id, trial_id=project.trial, batch_id=project.batch_id,
                                     trial_reach_events=res.reach_events)))

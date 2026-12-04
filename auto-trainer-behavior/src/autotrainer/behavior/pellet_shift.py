@@ -6,12 +6,11 @@ from autotrainer.api import ApiEventKind, ApiPelletShiftSource, build_event
 from autotrainer.api.event import PelletShiftContext
 
 from autotrainer.core import Offset3DTuple, calculate_std_dev_manual, ObservableObject, get_verbose_logger, ProjectInfo, \
-    mean_method
+    mean_method, EventManager
 from autotrainer.core.configuration.behavior_configuration import (
     ShiftXYZBufferHandlerConfig,
     ShiftXYZHandlerConfig,
 )
-from autotrainer.core.event import post_api_event
 from autotrainer.core.reach_event import ReachEventOutcome, ReachEventMethod
 
 from autotrainer.behavior import BehaviorAlgorithm
@@ -273,7 +272,7 @@ class ShiftXYZHandler(ObservableObject):
         if processed_shift is not None:
             self.last_processed_shift_xyz = processed_shift
             func = self._processed_shift_handler
-            post_api_event(build_event(
+            EventManager.default().post_event(build_event(
                 ApiEventKind.intertrialPelletShift,
                 PelletShiftContext(
                     session_id=project.session_id,

@@ -7,7 +7,8 @@ from uuid import UUID
 
 from transitions import Machine
 
-from autotrainer.api import ApiEventKind
+from autotrainer.api import ApiEventKind, build_event
+from autotrainer.api.event import CommandContext, PelletHomeResetContext
 
 from autotrainer.core import transitions_allow_functions, SystemMessageHandler, get_perf_now
 from autotrainer.core.logging import get_verbose_logger
@@ -129,7 +130,7 @@ class PelletMachine(StateMachine):
         if token is None:
             raise PelletDeviceCommandFailed
         self._api_status_token = self._token_move_home = token
-        self.post_event_content(ApiEventKind.pelletHomeBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletHomeBegin, CommandContext(context=token)))
 
     def _before_load_pellet(self, *, reason: str="NA", force: bool=False, use_any_cam: bool=False):
         logger.verbose("before_load_pellet: force=%s use_any_cam=%s reason=%s",
@@ -141,7 +142,7 @@ class PelletMachine(StateMachine):
         self.events.pellet_loading()
         self._prev_pellet_load_perf_c = get_perf_now()
         self._covered_state = None
-        self.post_event_content(ApiEventKind.pelletLoadBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletLoadBegin, CommandContext(context=token)))
         self._load_retract_current_count += 1
 
     def _before_send_pellet(self, *, force: bool=False):
@@ -156,7 +157,8 @@ class PelletMachine(StateMachine):
                           "count greater-or-equal than threshold: %s vs %s", self._load_retract_current_count,
                           trigger_count)
             self._load_retract_current_count = 0
-            self._event_manager.post_event_content(ApiEventKind.pelletHomeReset, data=dict(cycles=tot_count))
+            self._event_manager.post_event(
+                build_event(ApiEventKind.pelletHomeReset, PelletHomeResetContext(cycles=tot_count)))
             with algo.set_allow_reentrant(True):
                 self._pellet_device.send_home()
 
@@ -173,7 +175,7 @@ class PelletMachine(StateMachine):
         self._token_pellet_send = self._api_status_token = token
         self._send_begin_perf_c = get_perf_now()
         self.events.pellet_sending()
-        self.post_event_content(ApiEventKind.pelletSendBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletSendBegin, CommandContext(context=token)))
 
     def _before_cover_pellet(self, *, force: bool=False):
         token = self._pellet_device.cover_pellet()
@@ -181,7 +183,7 @@ class PelletMachine(StateMachine):
             raise PelletDeviceCommandFailed
         self._api_status_token = self._token_cover_pellet = token
         self._covered_state = True
-        self.post_event_content(ApiEventKind.pelletCoverBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletCoverBegin, CommandContext(context=token)))
 
     def _before_release_pellet(self, *, force: bool=False):
         token = self._pellet_device.release_pellet()
@@ -189,7 +191,7 @@ class PelletMachine(StateMachine):
             raise PelletDeviceCommandFailed
         self._api_status_token = self._token_release_pellet = token
         self._covered_state = False
-        self.post_event_content(ApiEventKind.pelletReleaseBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletReleaseBegin, CommandContext(context=token)))
 
     def can_move_home(self, *, force: bool=False):
         can = force or self.can_use_pellet_command()
@@ -251,7 +253,7 @@ class PelletMachine(StateMachine):
         if token is None:
             raise PelletDeviceCommandFailed
         self._api_status_token = self._token_move_retract = token
-        self.post_event_content(ApiEventKind.pelletRetractBegin, data=dict(context=token))
+        self.post_api_event(build_event(ApiEventKind.pelletRetractBegin, CommandContext(context=token)))
         self._load_retract_current_count += 1
 
     @BehaviorAlgorithm.relay_func(wait=False)
@@ -311,7 +313,7 @@ class PelletMachine(StateMachine):
             return
 
         if api_evt is not None:
-            self.post_event_content(api_evt, data=dict(context=token))
+            self.post_api_event(build_event(api_evt, CommandContext(context=token)))
 
         # nb: in live we could bypass this call : it's anyway called with live-inference pellet-seen callback..
         self.environment_changed(

@@ -151,6 +151,21 @@ python -c "import autotrainer.core; print(autotrainer.core.__file__)"
 
 The last command prints a path inside the clone.
 
+The application also requires `auto-trainer-api`, which depends on core rather than the other way around. To change
+api as well, clone `auto-trainer-api` beside this repository too, and install its package in editable mode before
+core's clone:
+
+```bash
+pip install -e ".[test]"
+pip install -e "../auto-trainer-api/packages/auto-trainer-api"
+pip install -e "../auto-trainer-core[test]"
+python -c "import autotrainer.api, autotrainer.core; print(autotrainer.api.__file__); print(autotrainer.core.__file__)"
+```
+
+Installing api checks api's own requirement on core. When the core clone's version is outside that range, as on a
+branch ahead of the next core release, pip replaces the editable core with the released package from PyPI. Installing
+core last keeps the clone; pip then reports that api's requirement is not met, which is expected in that case.
+
 **Autotrainer Dependencies**
 * None
 

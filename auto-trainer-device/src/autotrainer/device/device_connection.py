@@ -9,15 +9,16 @@ from threading import Thread
 from typing import Callable, Union, Optional, Any, Set
 
 
-from autotrainer.api import ApiEventKind
+from autotrainer.api import ApiEventKind, build_event
+from autotrainer.api.event import CommandContext
 
 from autotrainer.core import (
+    EventManager,
     MotorConfigurations,
     SystemCommandKind,
     SystemStatusMessageKind,
     get_perf_now,
 )
-from autotrainer.core.event import post_api_event_content
 from autotrainer.core.message.message_handler import CommandResult
 from autotrainer.core.message import SystemDataArgsKwargs
 
@@ -219,7 +220,7 @@ class DeviceConnection(DeviceConnectionProtocol):
 
     def send_message(self, kind: int, data: Optional[Any] = None, context: Optional[Any] = None):
         """Send a command/message to the device (writer-thread)"""
-        post_api_event_content(ApiEventKind.deviceCommandSend, data=dict(context=context))
+        EventManager.default().post_event(build_event(ApiEventKind.deviceCommandSend, CommandContext(context=context)))
         self._device.notify_message(kind, data, context)
 
     def use_compound_movements(self, data: Optional[CompoundMovementDataSet] = None, *, is_cancelled: IsCancelledT = lambda: False):
