@@ -8,7 +8,8 @@ from uuid import UUID
 from transitions import Machine
 
 from autotrainer.api.event import BatchAnalysisStartedContext, BatchAnalysisEndedContext, SessionStartedContext, \
-    SessionEndedContext, SessionTrialContext, IntertrialResponseContext
+    SessionEndedContext, SessionTrialContext, IntertrialResponseContext, IntensityContext, IsEnabledContext, \
+    PelletDriftResetContext, ReleaseToneContext, Vector3Context
 
 from autotrainer.api import ApiEventKind, build_event
 
@@ -266,8 +267,8 @@ class SystemMachine(StateMachine):
                 project.set_batch_id() if algo.batch_trial_recording_config.enabled
                 else None
             )
-            self._event_manager.post_api_event(build_event(ApiEventKind.tunnelEnter))
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(ApiEventKind.tunnelEnter))
+            self._event_manager.post_event(build_event(
                 ApiEventKind.sessionStarted,
                 SessionStartedContext(
                     session_id=project.session_id,
@@ -287,7 +288,7 @@ class SystemMachine(StateMachine):
         self._timer_consider_end_trial_capture.cancel()
         with algo.set_allow_reentrant(True):
             self.execute_disengage_auto_clamp_if_in_progress()
-        self._event_manager.post_event_content(ApiEventKind.tunnelExit)
+        self._event_manager.post_event(build_event(ApiEventKind.tunnelExit))
         if algo.is_in_trial_capture:
             algo.end_capture_trial(reason=RecordingEndingReason.EXIT_TUNNEL)
         else:
@@ -330,7 +331,7 @@ class SystemMachine(StateMachine):
                 cur_batch_id = project_info.batch_id or project_info.set_batch_id()
                 logger.info("Starting batch analysis with %s trials", len(batch_list))
                 algo.batch_analysis_starting(batch_len=len(batch_list))
-                self._event_manager.post_api_event(build_event(
+                self._event_manager.post_event(build_event(
                     ApiEventKind.batchAnalysisStarted,
                     BatchAnalysisStartedContext(
                         session_id=project_info.session_id,
@@ -569,7 +570,7 @@ class SystemMachine(StateMachine):
                 else CaptureAnalysisResult.CAPTURE_ONLY)
 
     def _post_api_session_ended(self, session_id: str):
-        self._event_manager.post_api_event(build_event(
+        self._event_manager.post_event(build_event(
             ApiEventKind.sessionEnded,
             SessionEndedContext(
                 session_id=session_id,
@@ -611,7 +612,7 @@ class SystemMachine(StateMachine):
             logger.info("batch analysis ending, failed=%s", self._batch_failed_count)
             algo.batch_analysis_ending(failed_count=self._batch_failed_count)
             cur_batch_id = project.batch_id or project.set_batch_id()
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.batchAnalysisEnded,
                 BatchAnalysisEndedContext(
                     session_id=project.session_id, batch_id=cur_batch_id,
@@ -648,21 +649,21 @@ class SystemMachine(StateMachine):
     @BehaviorAlgorithm.relay_func(wait=False)
     def _on_headbar_pressure_monitor_property_changed(self, name: str, value, _):
         if name == HeadbarPressureMonitor.IS_ENGAGED_PROPERTY:
-            self._event_manager.post_event_content(
-                ApiEventKind.headFixationForceDetectorChanged, data=dict(is_enabled=value))
+            self._event_manager.post_event(build_event(
+                ApiEventKind.headFixationForceDetectorChanged, IsEnabledContext(is_enabled=value)))
             if value:
                 self._evaluate_auto_clamp(caller="headbar_pressure_on")
 
     @BehaviorAlgorithm.relay_func(wait=False)
     def _on_load_cell_monitor_property_changed(self, name: str, value, _):
         if self._state == SystemState.intertrial:
-            self._event_manager.post_event_content(ApiEventKind.headfixLoadCellChangedInIntersession,
-                                                   data=dict(is_enabled=value))
+            self._event_manager.post_event(build_event(ApiEventKind.headfixLoadCellChangedInIntersession,
+                                                       IsEnabledContext(is_enabled=value)))
 
         if name == LoadCellMonitor.IS_ENGAGED_PROPERTY:
-            self._event_manager.post_event_content(
+            self._event_manager.post_event(build_event(
                 # really not sure about this "headfixLoadCellEnabledChanged"
-                ApiEventKind.headfixLoadCellEnabledChanged, data=dict(is_enabled=value))
+                ApiEventKind.headfixLoadCellEnabledChanged, IsEnabledContext(is_enabled=value)))
             if value:
                 self._analysis.global_animal_presence_alarm.stop()
                 # always reset new session_id for any seen "tunnel enter" (or re-enter)
@@ -683,8 +684,8 @@ class SystemMachine(StateMachine):
                         # which is either segmentation or detection
                         self.after_exit_tunnel(reason="load_cell_disengaged_intertrial_in_progress")
                 else:
-                    self._event_manager.post_event_content(ApiEventKind.headfixLoadCellChangedWrongState,
-                                                           data=dict(is_enabled=self._state))
+                    self._event_manager.post_event(build_event(ApiEventKind.headfixLoadCellChangedWrongState,
+                                                               IsEnabledContext(is_enabled=self._state)))
 
     @property
     def auto_clamp_in_progress(self) -> bool:
@@ -734,7 +735,8 @@ class SystemMachine(StateMachine):
         logger.info("auto-clamp setting position to %s ; caller=%s", intensity, caller)
         self._autoclamp_set_in_progress(True)
         self._update_magnet_position(intensity)
-        self._event_manager.post_event_content(ApiEventKind.autoClampEngaged, data=dict(intensity=intensity))
+        self._event_manager.post_event(
+            build_event(ApiEventKind.autoClampEngaged, IntensityContext(intensity=intensity)))
         self._disengage_auto_clamp_load_count = 0
         self._timer_auto_clamp_disengage.cancel()  # in case of
         if cfg.release_mode == HeadClampReleaseMode.ACTIVITY:
@@ -771,7 +773,7 @@ class SystemMachine(StateMachine):
         if unanswered:
             logger.warning("auto-tare token(s) %s were never acknowledged before %s", unanswered, token)
         if result.succeeded and not result.skipped:
-            self._event_manager.post_event_content(ApiEventKind.headfixAutoTare)
+            self._event_manager.post_event(build_event(ApiEventKind.headfixAutoTare))
         else:
             logger.verbose("auto-tare %s did not tare the load cell: %s", token, result)
 
@@ -795,8 +797,9 @@ class SystemMachine(StateMachine):
         assert cur_drift is not None
         logger.notice("Measured motor drift too high (%.1fmm), executing home procedure",
                       drift_dist)
-        self._event_manager.post_event_content(
-            ApiEventKind.pelletDriftReset, data=dict(drift=dict(x=cur_drift.x, y=cur_drift.y, z=cur_drift.z)))
+        self._event_manager.post_event(build_event(
+            ApiEventKind.pelletDriftReset,
+            PelletDriftResetContext(drift=Vector3Context(x=cur_drift.x, y=cur_drift.y, z=cur_drift.z))))
         with algo.set_allow_reentrant(True):
             self._pellet_machine.move_home()
         if algo.is_in_trial_capture:
@@ -979,7 +982,8 @@ class SystemMachine(StateMachine):
         logger.info("Disengaging auto-clamp to intensity %s", baseline_intensity)
         self._last_disengage_autoclamp_perf_c = get_perf_now()
         self._update_magnet_position(baseline_intensity)
-        self._event_manager.post_event_content(ApiEventKind.autoClampDisengaged, data=dict(intensity=baseline_intensity))
+        self._event_manager.post_event(
+            build_event(ApiEventKind.autoClampDisengaged, IntensityContext(intensity=baseline_intensity)))
         self._autoclamp_set_in_progress(False)
         self._auto_clamp_disengage_in_progress = False
         with self._algorithm.set_allow_reentrant(True):
@@ -995,7 +999,8 @@ class SystemMachine(StateMachine):
             intensity = clamp_cfg.prerelease_intensity
             logger.verbose("setting head-clamp to pre-release intensity %s", intensity)
             self._update_magnet_position(intensity)
-            self._event_manager.post_event_content(ApiEventKind.autoClampPreDisengage, data=dict(intensity=intensity))
+            self._event_manager.post_event(
+                build_event(ApiEventKind.autoClampPreDisengage, IntensityContext(intensity=intensity)))
             logger.debug("started timer for really disengage auto-clamp in %.1fs", pre_duration)
             timer = self._timer_auto_clamp_disengage = _auto_clamp_release_timer(
                 pre_duration, self.execute_disengage_auto_clamp_if_in_progress
@@ -1023,8 +1028,8 @@ class SystemMachine(StateMachine):
             freq = clamp_cfg.auto_clamp_release_tone_freq
             logger.debug("sending tone (freq=%s) to indicate auto-clamp disengaging", freq)
             pellet_dev.play_tone(freq, 0.5)
-            self._event_manager.post_event_content(ApiEventKind.autoClampPlayReleaseTone,
-                                                   data=dict(frequency=freq, duration=0.5))
+            self._event_manager.post_event(build_event(ApiEventKind.autoClampPlayReleaseTone,
+                                                       ReleaseToneContext(frequency=freq, duration=0.5)))
         after_tone_delay = algo.auto_clamp_release_tone_delay
         if after_tone_delay > 0:
             logger.debug(
@@ -1103,7 +1108,7 @@ class SystemMachine(StateMachine):
         ):
             logger.debug("set project.t_pellet_presented=%.3f", t_rel_start)
             project.t_pellet_presented = t_rel_start
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.trialPelletPresented,
                 SessionTrialContext(session_id=project.session_id, trial_id=project.trial)))
 
@@ -1316,7 +1321,7 @@ class SystemMachine(StateMachine):
             batch_id=prj.batch_id,
             response_data=res,
         )
-        self._event_manager.post_api_event(build_event(ApiEventKind.intertrialResponse, api_ctx))
+        self._event_manager.post_event(build_event(ApiEventKind.intertrialResponse, api_ctx))
         #
         start_list = self._batch_project_trials_start_list
         if len(start_list) > 0:

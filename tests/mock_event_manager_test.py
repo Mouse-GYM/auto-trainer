@@ -1,5 +1,5 @@
 import pytest
-from autotrainer.api import ApiEventKind
+from autotrainer.api import ApiEventKind, build_event
 
 from autotrainer.core import EventManager
 from autotrainer.core.testing import has_api_event_kind, get_api_event_context
@@ -10,7 +10,7 @@ def test_with_it(mock_event_manager, request):
     x = EventManager.default()
     assert isinstance(x, EventManager)
     assert not hasattr(x, "_instance")
-    x.post_event_content(ApiEventKind.unknown, data="foobar")
+    x.post_event(build_event(ApiEventKind.unknown, "foobar"))
     assert has_api_event_kind(ApiEventKind.unknown)
     assert get_api_event_context(ApiEventKind.unknown) == "foobar"
     mock_event_manager.post_event.reset_mock()
@@ -26,7 +26,7 @@ def test_without_it(request):
     request.addfinalizer(lambda: x.close())
     assert isinstance(x, EventManager)
     assert x._instance is x
-    x.post_event_content(ApiEventKind.unknown)
+    x.post_event(build_event(ApiEventKind.unknown))
     with pytest.raises(RuntimeError, match="mock_event_manager not active"):
         has_api_event_kind(ApiEventKind.unknown)
     with pytest.raises(RuntimeError, match="mock_event_manager not active"):

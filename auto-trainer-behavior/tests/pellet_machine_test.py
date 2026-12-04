@@ -17,6 +17,7 @@ from autotrainer.core.testing import (
     get_current_simulate_perf_now,
     increase_simulate_perf_now,
     has_api_event_kind,
+    get_api_event_context,
 )
 
 
@@ -488,3 +489,31 @@ def test_command_with_error(
     assert not has_api_event_kind(event_kind)
     assert "pellet command failed:" in caplog.text
     assert pellet.can_use_pellet_command()
+
+
+@pytest.mark.parametrize("action,begin_kind,end_kind", (
+    (PM.cover_pellet, ApiEventKind.pelletCoverBegin, ApiEventKind.pelletCoverEnd),
+    (PM.release_pellet, ApiEventKind.pelletReleaseBegin, ApiEventKind.pelletReleaseEnd),
+    (PM.send_pellet, ApiEventKind.pelletSendBegin, ApiEventKind.pelletSendEnd),
+    (PM.move_home, ApiEventKind.pelletHomeBegin, ApiEventKind.pelletHomeEnd),
+    (PM.move_retract, ApiEventKind.pelletRetractBegin, ApiEventKind.pelletRetractEnd),
+    (PM.load_pellet, ApiEventKind.pelletLoadBegin, ApiEventKind.pelletLoadEnd),
+))
+def test_command_events_carry_the_device_token(
+    machine,
+    action,
+    begin_kind,
+    end_kind,
+    mock_event_manager,
+    mock_system,
+):
+    # events posted while the fixtures set the machine up must not satisfy the lookups below
+    mock_event_manager.reset_mock()
+    getattr(machine.pellet, action.__name__)(force=True)
+    token = machine.pellet._api_status_token
+    begin = get_api_event_context(begin_kind)
+    # the device token is posted as is (a UUID on a rig, a MagicMock here), never converted to str
+    assert begin == {"context": token}
+    assert begin["context"] is token
+    mock_system.mock_pellet_ack(until_none=True)
+    assert get_api_event_context(end_kind) == begin

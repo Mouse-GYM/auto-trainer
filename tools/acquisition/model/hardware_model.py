@@ -10,12 +10,11 @@ from queue import Queue
 from uuid import UUID, uuid4
 from typing import Optional, Tuple, Dict, Union, List, Set
 
-from autotrainer.api import ApiEventKind, ApiDetectorKind
+from autotrainer.api import ApiEventKind, ApiDetectorKind, ApiDetectorStatus, build_event
 from autotrainer.core import (ObservableObject, SystemCommandKind, MessageHandler, AnimalSubject, Offset3DTuple,
                               get_verbose_logger, Motor, SensorAnalysis, EventManager, HardwareConfiguration,
                               get_perf_now, SystemStatusMessageKind, MotorConfigurations)
 from autotrainer.core.diamond_triangle_config import DiamondTriangleOffsetConfig
-from autotrainer.core.event import post_api_detector_event_content
 from autotrainer.core.message import SystemDataArgsKwargs
 from autotrainer.core.message.message_handler import CommandResult
 from autotrainer.device import (
@@ -43,6 +42,12 @@ _nans_offset3dTuple = Offset3DTuple.get_nan()
 _reg_pellet_version_clean = re.compile("pellet ?:? *")
 _reg_tunnel_version_clean = re.compile("tunnel ?:? *")
 _reg_magnet_version_clean = re.compile("magnet ?:? *")
+
+
+def _post_detector_event(manager: EventManager, detector_id: ApiDetectorKind, active: bool, enabled: bool) -> None:
+    manager.post_event(build_event(
+        ApiEventKind.detectorChanged,
+        ApiDetectorStatus(detector_id=detector_id, is_active=active, is_enabled=enabled)))
 
 
 class HardwareModel(ObservableObject, TunnelDeviceProtocol, PelletDeviceProtocol):
@@ -289,7 +294,7 @@ class HardwareModel(ObservableObject, TunnelDeviceProtocol, PelletDeviceProtocol
                 iface = dev.device_interface
                 enabled = iface is not None and iface.is_open
         # could be in app_model or system_machine, in react property changed, but ok here too:
-        post_api_detector_event_content(self._event_manager, ApiDetectorKind.deviceAckTimeOut, value, enabled)
+        _post_detector_event(self._event_manager, ApiDetectorKind.deviceAckTimeOut, value, enabled)
 
     @property
     def device_pellet_status_timeout_engaged(self):
@@ -686,7 +691,7 @@ class HardwareModel(ObservableObject, TunnelDeviceProtocol, PelletDeviceProtocol
             self.device_command_nack_engaged = value
             is_dev_comm_err_possible = True
         elif name == props.PELLET_STATUS_TIMEOUT_ENGAGED:
-            post_api_detector_event_content(
+            _post_detector_event(
                 self._event_manager,
                 ApiDetectorKind.pelletStatusMessageInterruption,
                 value,
@@ -695,7 +700,7 @@ class HardwareModel(ObservableObject, TunnelDeviceProtocol, PelletDeviceProtocol
             self.device_pellet_status_timeout_engaged = value
             is_dev_comm_err_possible = True
         elif name == props.TUNNEL_STATUS_TIMEOUT_ENGAGED:
-            post_api_detector_event_content(
+            _post_detector_event(
                 self._event_manager,
                 ApiDetectorKind.tunnelStatusMessageInterruption,
                 value,

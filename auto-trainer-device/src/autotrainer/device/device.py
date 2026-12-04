@@ -1,7 +1,8 @@
 import math
 from typing import Optional, Any, Protocol, Dict
 
-from autotrainer.api import ApiEventKind
+from autotrainer.api import ApiEventKind, build_event
+from autotrainer.api.event import CommandContext
 
 from autotrainer.core import (
     EventManager,
@@ -86,8 +87,8 @@ class Device(ObservableObject):
             return
         if perf_c is None:
             perf_c = get_perf_now()
-        EventManager.default().post_event_content(
-            ApiEventKind.deviceCommandAcknowledge, data=dict(context=token))
+        EventManager.default().post_event(build_event(
+            ApiEventKind.deviceCommandAcknowledge, CommandContext(context=token)))
         api = self._api
         if api is None:
             return
