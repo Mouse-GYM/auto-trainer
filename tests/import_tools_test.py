@@ -17,3 +17,7 @@ def test_we_can_import_head_fix_window():
 
 def test_we_can_import_pellet_delivery_window():
     from tools.pellet_delivery.view import main_window
+
+
+def test_we_can_import_run_acquisition():
+    from tools.acquisition import run_acquisition

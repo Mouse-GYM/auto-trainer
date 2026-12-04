@@ -4,17 +4,16 @@ from datetime import datetime
 from typing import Optional, Callable, List, Union, Tuple, Protocol
 
 from autotrainer.api import ApiEmergencyStopReason, ApiEmergencyResumeReason, ApiAlarmKind
-from autotrainer.api.event import build_event, EmergencyStopContext, EmergencyResumeContext
+from autotrainer.api.event import build_event, EmergencyStopContext, EmergencyResumeContext, BaselineContext
 
 from autotrainer.api import ApiEventKind
 
 from autotrainer.core import (ObservableObject, ProjectInfo, SensorAnalysis, BehaviorConfiguration,
-                              SystemMessageHandler)
+                              SystemMessageHandler, EventManager)
 from autotrainer.core.analysis.alarm_monitor import EmergencyReason, emergency_reason_2_api_alarm_kind
 from autotrainer.core.analysis.detector import GroupBaseDetector
 from autotrainer.core.configuration.alarm_detector import AlarmDetectorConfig
 from autotrainer.core.configuration.detector import GroupSubDetectorConfig
-from autotrainer.core.event import post_api_event_content, post_api_event
 from autotrainer.core.logging import get_verbose_logger
 from autotrainer.core.observable_object import EventHandler
 from autotrainer.core.video_detection import PresenceDetectionAttrs
@@ -285,8 +284,8 @@ class BehaviorModel(ObservableObject, ProjectDependentProtocol):
             # NB: behavior_algo.baseline_intensity is currently not connected to config value,
             # but we want save it here:
             algo.active_config.head_clamp.baseline_intensity = head_magnet_intensity
-            post_api_event_content(ApiEventKind.headfixBaselineChanged,
-                                   data=dict(baseline=head_magnet_intensity))
+            EventManager.default().post_event(build_event(
+                ApiEventKind.headfixBaselineChanged, BaselineContext(baseline=head_magnet_intensity)))
 
     @property
     def source_emergency(self) -> Optional[str]:
@@ -312,7 +311,7 @@ class BehaviorModel(ObservableObject, ProjectDependentProtocol):
                 api_alarm_kinds.append(emergency_reason_2_api_alarm_kind(r))
         self._emergency_engaged_alarms = api_alarm_kinds
         #
-        post_api_event(build_event(
+        EventManager.default().post_event(build_event(
             ApiEventKind.emergencyStop,
             EmergencyStopContext(reason=source,
                                  reason_code=reason_code,
@@ -395,7 +394,7 @@ class BehaviorModel(ObservableObject, ProjectDependentProtocol):
             self.emergency_resumed_failed(str(err))
             return
         #
-        post_api_event(build_event(ApiEventKind.emergencyResume,
+        EventManager.default().post_event(build_event(ApiEventKind.emergencyResume,
             EmergencyResumeContext(
                 reason=source, reason_code=reason_code, resumed_alarms=resumed_alarms)))
         self._source_emergency = None

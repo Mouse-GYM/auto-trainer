@@ -8,6 +8,7 @@ from unittest import mock
 
 import numpy
 
+from autotrainer.api import ApiEventKind
 from autotrainer.behavior import BehaviorAlgorithm, SystemState, behavior_algorithm
 from autotrainer.core.diamond_triangle_config import DiamondTriangleOffsetConfig
 from autotrainer.behavior.behavior_algorithm import BehaviorAlgoStatus
@@ -15,7 +16,8 @@ from autotrainer.core.interfaces import CoverServoStatus
 from autotrainer.behavior.pellet import PelletState
 from autotrainer.core import BehaviorConfiguration, Offset3DTuple, ProjectInfo
 from autotrainer.core.capture import CaptureProcessStatus
-from autotrainer.core.testing import increase_simulate_perf_now, AlmostEqualFloat
+from autotrainer.core.testing import increase_simulate_perf_now, AlmostEqualFloat, get_api_event_context, \
+    has_api_event_kind
 
 import pytest
 
@@ -362,6 +364,27 @@ def test_algo_paused(algo):
     assert algo.triangle_recently_seen is True
     assert algo.can_load_pellet() is True  # given triangle recently seen
     assert algo.pellet_recently_seen is False  # but not pellet
+
+
+def test_pellets_consumed_posts_count_change_events(mock_event_manager, algo):
+    algo.increase_pellets_consumed(2)
+    total = get_api_event_context(ApiEventKind.pelletConsumedCountChanged)
+    assert total is not None
+    assert total == {"change": 2, "count": algo.pellet_consumed_total}
+    assert list(total) == ["change", "count"]
+    day = get_api_event_context(ApiEventKind.dayPelletConsumedCountChanged)
+    assert day is not None
+    assert day == {"change": 2, "count": algo.pellet_consumed_day}
+    assert list(day) == ["change", "count"]
+
+
+def test_algo_paused_posts_pause_and_resume(mock_event_manager, algo):
+    algo.algo_paused = True
+    algo.algo_paused = False
+    assert has_api_event_kind(ApiEventKind.algorithmPause)
+    assert has_api_event_kind(ApiEventKind.algorithmResume)
+    assert get_api_event_context(ApiEventKind.algorithmPause) is None
+    assert get_api_event_context(ApiEventKind.algorithmResume) is None
 
 
 def test_start_trial_with_invalid_project(algo, caplog):
