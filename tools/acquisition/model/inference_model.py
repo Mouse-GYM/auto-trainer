@@ -505,12 +505,12 @@ class InferenceModel(InferenceProtocol, ProjectDependentProtocol):
     def _cb_on_intertrial_segmentation_finished(self, project: ProjectInfo, success: bool, *, error: str= "NA"):
         logger.debug("_cb_on_intertrial_segmentation_finished: success=%s error=%s prj=%s", success, error, project)
         if success:
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.intertrialSegmentationSave,
                 {"session_id": project.session_id, "trial_id": project.trial,
                  "location": project.get_trial_path().location}))
         else:
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.intertrialSegmentationSaveError,
                 {"session_id": project.session_id, "trial_id": project.trial, "error": error}))
         self._handle_segmentation_finished(project, success, error=error)
@@ -631,14 +631,14 @@ class InferenceModel(InferenceProtocol, ProjectDependentProtocol):
 
         if processed_ok:
             result: IntertrialResponse
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.intertrialDetectionSave,
                 {"session_id": project.session_id, "trial_id": project.trial,
                  "location": project.get_trial_path().location}))
             # assert isinstance(result, IntersessionResponse)
             self.detection_result_ready(project, result)
         else:
-            self._event_manager.post_api_event(build_event(
+            self._event_manager.post_event(build_event(
                 ApiEventKind.intertrialDetectionSaveError,
                 {"session_id": project.session_id, "trial_id": project.trial, "error": error or ""}))
 

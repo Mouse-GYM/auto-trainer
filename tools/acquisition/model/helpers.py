@@ -2,7 +2,8 @@
 from pathlib import Path
 from typing import Optional
 
-from autotrainer.core import get_verbose_logger
+from autotrainer.api import ApiEventPlugin, create_default_api_options
+from autotrainer.core import EventManager, get_verbose_logger
 from autotrainer.core.configuration import SystemConfiguration
 from tools.acquisition.model.user_preferences import get_default_configuration_location, UserPreferences
 
@@ -31,3 +32,21 @@ def get_config_location(preferences: UserPreferences, location: Optional[str] = 
     if path.is_dir():
         return SystemConfiguration.make_default_yaml_config_path(path)
     return path
+
+
+def try_register_api_event_plugin() -> Optional[ApiEventPlugin]:
+    """
+    Create the API event plugin with the default API options, enable it (which starts the RPC service when the options
+    enable RPC) and register it with the default event manager.
+
+    Returns:
+        The registered plugin, or None if creating or registering it failed; the failure is logged.
+    """
+    try:
+        plugin = ApiEventPlugin(create_default_api_options())
+        plugin.set_enable(True)
+        EventManager.default().register_plugin(plugin)
+        return plugin
+    except Exception as err:
+        logger.exception("API plugin creation or registration failed: %s", err)
+    return None

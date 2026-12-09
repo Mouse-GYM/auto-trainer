@@ -8,10 +8,10 @@ from typing import Optional
 
 from PySide6 import QtGui
 
-from autotrainer.api import ApiEventKind
+from autotrainer.api import ApiEventKind, build_event
+from autotrainer.api.event import ReasonContext, VersionContext
 
 from autotrainer.core import EventManager
-from autotrainer.core.event import try_register_api_event_plugin
 from autotrainer.core.logging import (get_verbose_logger, get_console_handler, set_log_location)
 from autotrainer.pyside import CardHeader
 
@@ -46,6 +46,7 @@ def run_acquisition(
 
     from tools.autotrainer_version import __version__ as app_version
     from tools.acquisition.model.user_preferences import UserPreferences
+    from tools.acquisition.model.helpers import try_register_api_event_plugin
     from tools.acquisition.args import AutoTrainerParsedArgs
     from tools.acquisition.view.main_window import MainWindow
 
@@ -103,16 +104,15 @@ def run_acquisition(
         BehaviorAlgorithm.close_algorithm_handler()
         raise
 
-    event_manager.post_event_content(ApiEventKind.applicationLaunched, data=dict(version=app_version))
+    event_manager.post_event(build_event(ApiEventKind.applicationLaunched, VersionContext(version=app_version)))
 
     logger.info("Executing app now ..")
     try:
         return app.exec()
     finally:
         # could move somewhere in main_window.on_close eventually:
-        event_manager.post_event_content(
-            ApiEventKind.applicationTerminating, dict(reason="exit-requested")
-        )
+        event_manager.post_event(
+            build_event(ApiEventKind.applicationTerminating, ReasonContext(reason="exit-requested")))
         logger.verbose("Closing event manager and behavior algo thread handler..")
         # close first the behavior algo handler thread,
         BehaviorAlgorithm.close_algorithm_handler()
