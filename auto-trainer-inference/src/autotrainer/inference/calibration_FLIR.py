@@ -481,6 +481,12 @@ def _detect_corners(img, index, cbcol, cbrow, gamma):
         for c in range(np.shape(corners)[0]):
             try:
                 corrected_c = refine_corners(gray, corners[c, 0, :], window_size)
+                # a refined corner outside the window it was searched in can't be right
+                # (e.g. nearly parallel fitted lines from noise edges, seen up to 2600 px off):
+                half_window = window_size // 2
+                if (abs(float(corrected_c[0]) - int(corners[c, 0, 0])) > half_window
+                        or abs(float(corrected_c[1]) - int(corners[c, 0, 1])) > half_window):
+                    raise ValueError(f"refined corner outside its search window: {corrected_c}")
                 corrected_points.append([corrected_c])  # Maintain (1, 2) shape for each point
             except Exception as err:
                 # e.g. no edge found around the corner (blurred frame): cv2.fitLine fails with count > 0 assertion
