@@ -12,7 +12,7 @@ import shutil
 import yaml
 import math
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Callable
 
 import cv2
 import numpy as np
@@ -426,7 +426,8 @@ def rgb2gray_matlab(frame_bgr):
 
 
 def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camera_pos=None,
-                         alpha=1, quality=0.9, calibrate=False):
+                         alpha=1, quality=0.9, calibrate=False,
+                         on_frame: Optional[Callable[[int, int], None]] = None):
     """
     
     src_dir (str): Path created by make_new_calibration
@@ -450,6 +451,9 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         
     calibrate : bool
         Can be set to false while refining other variables
+
+    on_frame: callable(count, num_frames), optional
+        Called before processing each frame (progress), can raise to abort the processing.
     
     """
     
@@ -534,7 +538,9 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
     centers_prev = [0,0,0,0]
     h = 0
     w = 0
-    for index in frame_indices:
+    for count, index in enumerate(frame_indices):
+        if on_frame is not None:
+            on_frame(count, num_frames)
         keep_test = True
         corner_cams = []
         img_cams = []

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QDialog,
     QVBoxLayout,
+    QProgressDialog,
 )
 import qtawesome as qta
 from autotrainer.api import ApiEmergencyStopReason, ApiEmergencyResumeReason
@@ -78,7 +79,7 @@ from tools.acquisition.model.behavior_model import EmergencyControlSource
 from tools.autotrainer_version import __version__ as app_version
 from tools.acquisition.model.app_model import AppModel, WatchdogItems
 from tools.acquisition.model.app_model_status import AppModelStatus
-from tools.acquisition.model.handle_3d_calibration import make_3d_calib
+from tools.acquisition.model.handle_3d_calibration import make_3d_calib, Calibration3dCancelled
 from tools.acquisition.model.user_preferences import UserPreferences
 from tools.acquisition.view.main_content import MainContent
 from tools.acquisition.view.preferences_dialog import PreferencesDialog
@@ -156,6 +157,8 @@ class MainWindow(QMainWindow):
         self._debug_view: Optional[DebugView] = None
         self._training_plan_index_by_plan_id: Dict[Optional[str], int] = {}
         self._diamond_triangle_calib_run = None
+        self._calib_3d_cancel_event: Optional[threading.Event] = None  # not None while a 3d-calib is running
+        self._calib_3d_progress_dialog: Optional[QProgressDialog] = None
         self._warned_invalid_dcs_config = False
 
         self._is_special_build_var = os.getenv("AUTOTRAINER_IS_SPECIAL_BUILD")
@@ -804,6 +807,15 @@ class MainWindow(QMainWindow):
                 pass
 
     def on_3d_calibrate(self, is_toggled):
+        if not is_toggled and self._calib_3d_cancel_event is not None:
+            # unchecking the action while running cancels it, the action is unchecked once it ended.
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(True)
+            self._cancel_3d_calibration()
+            return
+        if is_toggled and self._calib_3d_cancel_event is not None:
+            logger.warning("3d-calib already running")
+            return
         if is_toggled and not self._app_model.is_target_status_valid(AppModelStatus.CALIBRATION_3D):
             # e.g. acquisition still stopping: the action is re-enabled as soon as stop is requested.
             with signals_blocked(self.make_3d_calib_action):
@@ -819,10 +831,37 @@ class MainWindow(QMainWindow):
         prev_status, app_model.status = app_model.status, AppModelStatus.CALIBRATION_3D
         error = "Processing unfinished"
         result_dir: Path = None
+        cancel_event = self._calib_3d_cancel_event = threading.Event()
+        # non-modal: progress + cancel, the app stays usable and a retry doesn't need an app restart.
+        progress = self._calib_3d_progress_dialog = QProgressDialog("Preparing ..", "Cancel", 0, 0, self)
+        progress.setWindowTitle("3D calibration")
+        progress.setWindowModality(Qt.WindowModality.NonModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(self._cancel_3d_calibration)
+        self._open_dialogs.append(progress)
+        progress.show()
+
+        @invoke_method
+        def on_progress(text: str, value: int, total: int):
+            if progress is not self._calib_3d_progress_dialog or cancel_event.is_set():
+                return  # ended or cancelling
+            progress.setLabelText(text)
+            progress.setMaximum(total)
+            progress.setValue(value)
+
         def handle_3d_calib():
             nonlocal error, result_dir
             try:
-                result_dir = make_3d_calib(self._app_model)
+                result_dir = make_3d_calib(
+                    self._app_model,
+                    is_cancelled=lambda: cancel_event.is_set() or self._closing,
+                    on_progress=on_progress,
+                )
+            except Calibration3dCancelled as err:
+                logger.notice("3d-calib cancelled")
+                error = err
             except Exception as err:
                 logger.exception("3d-calib failed: %s", err)
                 error = err
@@ -831,15 +870,28 @@ class MainWindow(QMainWindow):
 
         @invoke_method
         def show_result(error):
+            self._calib_3d_cancel_event = None
+            self._calib_3d_progress_dialog = None
+            progress.canceled.disconnect(self._cancel_3d_calibration)
+            progress.hide()
+            try:
+                self._open_dialogs.remove(progress)
+            except ValueError:  # already closed with the app
+                pass
+            progress.deleteLater()
             self.run_action.setEnabled(True)
             self.make_3d_calib_action.setChecked(False)
             self.make_3d_calib_action.setEnabled(True)
             app_model.status = prev_status
             logger.verbose("3d-calib thread joined, error=%s", error)
             if error is not None:
-                self._post_api_event(build_event(ApiEventKind.calibration3dFailed, ReasonContext(reason=str(error))))
-                QMessageBox.warning(self, "3D calibration failed", f"Error received: {error}",
-                                    QMessageBox.StandardButton.Ok)
+                cancelled = isinstance(error, Calibration3dCancelled)
+                self._post_api_event(build_event(ApiEventKind.calibration3dFailed,
+                                                 ReasonContext(reason="Cancelled" if cancelled else str(error))))
+                if cancelled:
+                    self._show_3d_calib_retry_box("3D calibration cancelled", "3D calibration cancelled.")
+                else:
+                    self._show_3d_calib_retry_box("3D calibration failed", f"Error received: {error}")
                 return
             self._post_api_event(build_event(ApiEventKind.calibration3dCompleted))
             backup_path = None
@@ -882,6 +934,56 @@ class MainWindow(QMainWindow):
         waiter_thread = threading.Thread(target=wait_3d_calib_done, name="wait-3d-calibration",
                                          args=(executor_thread,), daemon=True)
         waiter_thread.start()
+
+    def _cancel_3d_calibration(self):
+        cancel_event = self._calib_3d_cancel_event
+        if cancel_event is None or cancel_event.is_set():
+            return
+        logger.notice("3d-calib cancel requested")
+        cancel_event.set()
+        progress = self._calib_3d_progress_dialog
+        if progress is not None and not self._closing:
+            # QProgressDialog hides itself when canceled, keep it shown until the calibration really ended:
+            for button in progress.findChildren(QPushButton):
+                button.setEnabled(False)  # NB: not setCancelButton(None), which deletes the button emitting
+            progress.setLabelText("Cancelling .. (after the current move or processing step)")
+            progress.setMaximum(0)
+            progress.show()
+
+    def _show_3d_calib_retry_box(self, title: str, text: str):
+        box = QMessageBox()
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setIcon(QMessageBox.Icon.Warning)
+
+        self._open_dialogs.append(box)
+
+        def remove():
+            try:
+                self._open_dialogs.remove(box)
+            except ValueError:  # safer
+                pass
+
+        def retry():
+            remove()
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(True)
+            self.on_3d_calibrate(True)
+
+        retry_button = box.addButton("Retry calibration", QMessageBox.ButtonRole.AcceptRole)
+        retry_button.clicked.connect(retry)
+        #
+        button = box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        button.clicked.connect(remove)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.setModal(False)
+
+        def close_event(event):
+            remove()
+            event.accept()
+
+        box.closeEvent = close_event
+        box.show()
 
     @invoke_method
     def _show_msg_box(self, title, text, icon, *, modal: bool=False):
