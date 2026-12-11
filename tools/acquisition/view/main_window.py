@@ -804,6 +804,14 @@ class MainWindow(QMainWindow):
                 pass
 
     def on_3d_calibrate(self, is_toggled):
+        if is_toggled and not self._app_model.is_target_status_valid(AppModelStatus.CALIBRATION_3D):
+            # e.g. acquisition still stopping: the action is re-enabled as soon as stop is requested.
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(False)
+            self._show_message("3D calibration not started",
+                               f"Cannot start 3D calibration while {self._app_model.status.value}, "
+                               f"wait the acquisition is fully stopped (Idle) and retry.")
+            return
         self.run_action.setEnabled(not is_toggled)
         if not is_toggled:
             return
