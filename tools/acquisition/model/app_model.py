@@ -88,7 +88,7 @@ from autotrainer.inference import (
 )
 from autotrainer.inference.analysis import IntertrialResponse
 from autotrainer.inference.config import load_calib_stereo_params
-from autotrainer.inference.analysis.prepare_jetson_data import DEFAULT_CAM_OFFSET_FILE_NAME
+from autotrainer.inference.analysis.prepare_jetson_data import DEFAULT_CAM_OFFSET_FILE_NAME, make_cam_offsets_dict
 
 from autotrainer.core.capture import CaptureProcessStatus
 
@@ -901,8 +901,17 @@ class AppModel(ObservableObject):
             square_size, _, _, _ = calibration_FLIR.get_calibration_info(calib_src_dir.as_posix())
             cam_names = calibration_FLIR.get_video_list(calib_src_dir.as_posix())
             path_offsets = calib_src_dir.joinpath(DEFAULT_CAM_OFFSET_FILE_NAME)
-            with open(path_offsets, "rb") as fh:
-                cam_offsets = pickle.load(fh)
+            if path_offsets.exists():
+                with open(path_offsets, "rb") as fh:
+                    cam_offsets = pickle.load(fh)
+            else:
+                # first ever 3d-calib: only the diamond-triangle calib writes this file, so use the same
+                # camera angles it will write (not the calib_metadata ones, which are of opposite azimuth sign).
+                # x/y/z offsets cancel in the measured diamond-triangle offset.
+                cam_offsets = make_cam_offsets_dict()
+                cam_offsets.update(x_off=0., y_off=0., z_off=0.)
+                logger.warning("%s not found, using default camera offsets until diamond-triangle calibration: %s",
+                               path_offsets.as_posix(), cam_offsets)
         else:
             stereo_params = None
             calib_metadata = None
