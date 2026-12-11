@@ -2,7 +2,7 @@ import collections
 import os
 import time
 import dataclasses
-from typing import Dict, Any, Optional, List, Callable
+from typing import Dict, Any, Optional, List, Callable, Tuple
 from pathlib import Path
 
 from autotrainer.core import (
@@ -25,6 +25,7 @@ SCALE_MOTOR_COORDS = float(os.getenv("AUTOTRAINER_3D_CALIB_SCALE_MOTOR_COORDS", 
 # optional to scale down motor coords during move. use 0.5 for instance.
 
 RECORD_CLOSE_TIMEOUT = 60  # seconds, for the cameras video record threads to write all queued frames.
+MIN_GOOD_PAIRS = 10  # fewer good checkerboard pairs (both cameras) fails the processing.
 
 
 class Calibration3dCancelled(Exception):
@@ -109,7 +110,7 @@ default_params = dict(
 )
 
 
-def process_capture(src_dir, on_frame: Optional[Callable[[int, int], None]] = None):
+def process_capture(src_dir, on_frame: Optional[Callable[[int, int, dict], None]] = None) -> dict:
     # Can be set to false while refining other variables
     calibrate = True
     # Of no consequence??
@@ -127,7 +128,7 @@ def process_capture(src_dir, on_frame: Optional[Callable[[int, int], None]] = No
         'camLazi': -55,
         'camRazi': -5,
     }
-    calibration_FLIR.create_corner_matrix(
+    return calibration_FLIR.create_corner_matrix(
         src_dir,
         num_frames=num_frames,
         gamma=gamma,
@@ -136,6 +137,7 @@ def process_capture(src_dir, on_frame: Optional[Callable[[int, int], None]] = No
         quality=quality,
         calibrate=calibrate,
         on_frame=on_frame,
+        min_pairs=MIN_GOOD_PAIRS,
     )
 
 
@@ -147,7 +149,8 @@ def make_3d_calib(
     scale_motor_coords: float = SCALE_MOTOR_COORDS,
     is_cancelled: Callable[[], bool] = lambda: False,
     on_progress: Callable[[str, int, int], None] = lambda text, value, total: None,  # total=0 for busy
-) -> Path:
+) -> Tuple[Path, dict]:
+    """ returns the result dir and the processing stats (see calibration_FLIR.create_corner_matrix) """
     record_mode: VideoRecordMode = VideoRecordMode.TRIGGER  # only working with this one for now,
     scale_motor_coords = min(1, max(0, scale_motor_coords))  # ensure it stays in [0, 1]
     # given/because of bad paths otherwise used by the recording side.
@@ -363,15 +366,17 @@ def make_3d_calib(
         logger.verbose("%s -> %s", vp.as_posix(), target.as_posix())
         vp.rename(target)
 
-    def on_frame(count, num_frames):
+    def on_frame(count, num_frames, stats):
         check_cancelled()
         if count + 1 < num_frames:
-            on_progress(f"Processing frames: {count + 1}/{num_frames}", count, num_frames)
+            found = ", ".join(f"{cam} {n}" for cam, n in stats['found'].items())
+            on_progress(f"Processing frames: {count + 1}/{num_frames}\n"
+                        f"corners found: {found}\ngood pairs kept: {stats['pairs']}", count, num_frames)
         else:  # last frame, then computing calibration which can't be cancelled
             on_progress("Computing calibration (can't be cancelled)", 0, 0)
 
     logger.notice("Processing capture in %s", src_dir)
-    process_capture(src_dir.as_posix(), on_frame=on_frame)
+    stats = process_capture(src_dir.as_posix(), on_frame=on_frame)
     on_progress("Finishing", 0, 0)
 
     # strip the session prefix from any path in the resulting processed directory:
@@ -383,6 +388,6 @@ def make_3d_calib(
             renamed += 1
     logger.debug("renamed %s files from session and 3d processing", renamed)
 
-    logger.success("Successfully processed capture")
+    logger.success("Successfully processed capture: %s", stats)
 
-    return src_dir
+    return src_dir, stats

@@ -427,7 +427,7 @@ def rgb2gray_matlab(frame_bgr):
 
 def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camera_pos=None,
                          alpha=1, quality=0.9, calibrate=False,
-                         on_frame: Optional[Callable[[int, int], None]] = None):
+                         on_frame: Optional[Callable[[int, int, dict], None]] = None, min_pairs: int = 1):
     """
     
     src_dir (str): Path created by make_new_calibration
@@ -452,9 +452,14 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
     calibrate : bool
         Can be set to false while refining other variables
 
-    on_frame: callable(count, num_frames), optional
+    on_frame: callable(count, num_frames, stats), optional
         Called before processing each frame (progress), can raise to abort the processing.
-    
+        stats: {'found': {cam: frames with corners found}, 'pairs': good pairs kept so far}
+
+    min_pairs: int
+        Minimum number of good pairs needed to calibrate, raises RuntimeError if fewer.
+
+    Returns a dict: num_frames, found, pairs, and when calibrated reproj_error {cam: mean px}, stereo_rms (px).
     """
     
     # Gather calib variables
@@ -535,12 +540,13 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         yaml.dump(metadata, file)
     
     keep_list = []
+    found = {cam: 0 for cam in cam_names}
     centers_prev = [0,0,0,0]
     h = 0
     w = 0
     for count, index in enumerate(frame_indices):
         if on_frame is not None:
-            on_frame(count, num_frames)
+            on_frame(count, num_frames, {'found': dict(found), 'pairs': len(keep_list)})
         keep_test = True
         corner_cams = []
         img_cams = []
@@ -572,6 +578,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
             
             # If found, add object points, image points (after refining them)
             if ret:
+                found[cam] += 1
                 mean_pix_dist = average_chessboard_distance(corners, (cbcol, cbrow))
                 window_size = int(round(mean_pix_dist*1.5))
                 
@@ -667,9 +674,12 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
     # Release the video capture object
     for cap in cap_list:
         cap.release()
-    if calibrate and len(keep_list) == 0:
-        raise RuntimeError(f"No checkerboard found in both cameras in any of the {num_frames} frames, "
-                           f"check the board is visible by both cameras during the moves")
+    stats = {'num_frames': num_frames, 'found': found, 'pairs': len(keep_list)}
+    if calibrate and len(keep_list) < max(1, min_pairs):
+        found_str = ", ".join(f"{cam} {n}" for cam, n in found.items())
+        raise RuntimeError(f"Only {len(keep_list)} good checkerboard pairs found in {num_frames} frames "
+                           f"(minimum {max(1, min_pairs)}), corners found in: {found_str} frames. "
+                           f"Check the board is clearly visible by both cameras during the moves")
 
     
 
@@ -717,6 +727,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
                 "Mean re-projection error for %s images: %.3f pixels "
                 % (cam, mean_error / len(objpoints[cam]))
             )
+            stats.setdefault('reproj_error', {})[cam] = mean_error / len(objpoints[cam])
 
         camera_pair = [[cam_names[0], cam_names[1]]]
         for pair in camera_pair:
@@ -743,6 +754,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
                 criteria=criteria,
                 flags=cv2.CALIB_FIX_INTRINSIC,
             )
+            stats['stereo_rms'] = retval
 
             # Stereo Rectification
             rectify_scale = alpha  # Free scaling parameter check this https://docs.opencv.org/2.4/modules/calib3d/doc/camera_calibration_and_3d_reconstruction.html#fisheye-stereorectify
@@ -788,6 +800,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         print("Camera calibration done!")
     else:
         print("Corners extracted!")
+    return stats
     
 
 def read_pickle(filename):

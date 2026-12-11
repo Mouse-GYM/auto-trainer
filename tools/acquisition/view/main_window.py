@@ -831,6 +831,7 @@ class MainWindow(QMainWindow):
         prev_status, app_model.status = app_model.status, AppModelStatus.CALIBRATION_3D
         error = "Processing unfinished"
         result_dir: Path = None
+        stats: dict = {}
         cancel_event = self._calib_3d_cancel_event = threading.Event()
         # non-modal: progress + cancel, the app stays usable and a retry doesn't need an app restart.
         progress = self._calib_3d_progress_dialog = QProgressDialog("Preparing ..", "Cancel", 0, 0, self)
@@ -852,9 +853,9 @@ class MainWindow(QMainWindow):
             progress.setValue(value)
 
         def handle_3d_calib():
-            nonlocal error, result_dir
+            nonlocal error, result_dir, stats
             try:
-                result_dir = make_3d_calib(
+                result_dir, stats = make_3d_calib(
                     self._app_model,
                     is_cancelled=lambda: cancel_event.is_set() or self._closing,
                     on_progress=on_progress,
@@ -896,15 +897,34 @@ class MainWindow(QMainWindow):
             self._post_api_event(build_event(ApiEventKind.calibration3dCompleted))
             backup_path = None
             target_calib_dir = Path(self._preferences.configuration_location).joinpath(DEFAULT_3D_CALIB_DIR_NAME)
+            # let the user check the result before it replaces the calibration in use:
+            box = QMessageBox(self)
+            box.setWindowTitle("3D calibration finished")
+            box.setIcon(QMessageBox.Icon.Question)
+            found = ", ".join(f"{cam} {n}" for cam, n in stats.get("found", {}).items())
+            reproj = ", ".join(f"{cam} {err:.3f}" for cam, err in stats.get("reproj_error", {}).items())
+            box.setText(
+                f"Good pairs kept: {stats.get('pairs')} of {stats.get('num_frames')} frames\n"
+                f"Corners found in frames: {found}\n"
+                f"Mean re-projection error (px): {reproj}\n"
+                f"Stereo RMS error (px): {stats.get('stereo_rms', float('nan')):.3f}\n\n"
+                f"Keep it as the calibration in use ({target_calib_dir})?"
+                + ("\nThe current one is kept as a backup." if target_calib_dir.exists() else "")
+                + f"\n\nDiscarded, the result stays only in {result_dir}")
+            keep_button = box.addButton("Keep", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Discard", QMessageBox.ButtonRole.RejectRole)
+            retry_button = box.addButton("Discard and retry", QMessageBox.ButtonRole.ActionRole)
+            box.exec()
+            if box.clickedButton() is retry_button:
+                logger.notice("3d-calib result discarded, retrying: %s", result_dir)
+                with signals_blocked(self.make_3d_calib_action):
+                    self.make_3d_calib_action.setChecked(True)
+                self.on_3d_calibrate(True)
+                return
+            if box.clickedButton() is not keep_button:
+                logger.notice("3d-calib result discarded: %s", result_dir)
+                return
             if target_calib_dir.exists():
-                rsp = QMessageBox.question(
-                    self,
-                    "3D calibration success",
-                    f"Calibration dir already exists ({target_calib_dir}),\n\n"
-                    f"do you want to replace ?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                if rsp != QMessageBox.StandardButton.Yes:
-                    return
                 now = datetime.now()
                 backup_path = target_calib_dir.parent.joinpath(f"{target_calib_dir.name}_{now.strftime(DATE_TIME_FORMAT)}")
                 target_calib_dir.rename(backup_path)
