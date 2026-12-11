@@ -483,7 +483,8 @@ def _detect_corners(img, index, cbcol, cbrow, gamma):
                 corrected_c = refine_corners(gray, corners[c, 0, :], window_size)
                 corrected_points.append([corrected_c])  # Maintain (1, 2) shape for each point
             except Exception as err:
-                logger.exception(f"Index {index} - c {c} err=%s", err)
+                # e.g. no edge found around the corner (blurred frame): cv2.fitLine fails with count > 0 assertion
+                logger.warning(f"Index {index} - c {c} refine failed, err=%s", err)
     return (h, w), gray, ret, corners, score, corrected_points
 
 
@@ -650,6 +651,10 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
             # If found, add object points, image points (after refining them)
             if ret:
                 found[cam] += 1
+                if keep_test and len(corrected_points) != np.shape(corners)[0]:
+                    # some corners couldn't be refined: this pair would miss points and fail the calibration
+                    print(f"Corners refinement failed: {cam} cam at {index}")
+                    keep_test = False
                 if keep_test:
                     # Convert corrected_points to a numpy array with shape (30, 1, 2)
                     corners_refined = np.array(corrected_points)[:,:,:,0]
