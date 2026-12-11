@@ -661,7 +661,10 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
     # Release the video capture object
     for cap in cap_list:
         cap.release()
-    
+    if calibrate and len(keep_list) == 0:
+        raise RuntimeError(f"No checkerboard found in both cameras in any of the {num_frames} frames, "
+                           f"check the board is visible by both cameras during the moves")
+
     
 
     # Perform calibration for each cameras and store the matrices as a pickle file
