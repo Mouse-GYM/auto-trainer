@@ -2719,11 +2719,25 @@ class AppModel(ObservableObject):
             self._update_status_text_overlay()
 
     def _on_trial_starting_before_record_start(self):
+        self.drain_record_stop_sema()
+
+    def drain_record_stop_sema(self) -> int:
         drained = 0
         while self._record_stop_sema.acquire(block=False):
             drained += 1
         if drained:
             logger.verbose("drained record_stop_sema by %s", drained)
+        return drained
+
+    def wait_record_stop_sema(self, count: int, timeout: float) -> bool:
+        """Wait the record_stop_sema is released `count` times,
+        i.e. each of the `count` cameras video record thread wrote all its frames and closed its video file"""
+        p_end = get_perf_now() + timeout
+        for idx in range(count):
+            if not self._record_stop_sema.acquire(timeout=max(0., p_end - get_perf_now())):
+                logger.warning("timeout waiting record_stop_sema: got %s/%s after %.1fs", idx, count, timeout)
+                return False
+        return True
 
     def _on_trial_capture_ended(self, reason: RecordingEndingReason):
         project = self._project_info

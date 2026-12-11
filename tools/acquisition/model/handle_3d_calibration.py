@@ -24,6 +24,8 @@ logger = get_verbose_logger(__name__)
 SCALE_MOTOR_COORDS = float(os.getenv("AUTOTRAINER_3D_CALIB_SCALE_MOTOR_COORDS", "1"))
 # optional to scale down motor coords during move. use 0.5 for instance.
 
+RECORD_CLOSE_TIMEOUT = 60  # seconds, for the cameras video record threads to write all queued frames.
+
 x, y, z = 'xyz'
 
 start = (
@@ -262,6 +264,7 @@ def make_3d_calib(
                 cam.on_capture_start()
 
         if record_mode == VideoRecordMode.TRIGGER:
+            app_model.drain_record_stop_sema()  # ensure only this recording end is waited in run()
             logger.info("Triggering recording")
             for cam in cameras:
                 cam.on_trigger_recording(True)
@@ -292,6 +295,11 @@ def make_3d_calib(
             for cam in reversed(cameras):
                 cam.on_trigger_recording(False)
             wait_cams_capture_status(CaptureProcessStatus.RUNNING, 15)
+            # RUNNING is set as soon as the end of recording is queued, the video record threads may still
+            # be writing queued frames: they would be lost if the cameras are stopped before they finish.
+            logger.info("Waiting cameras finish writing their videos")
+            if not app_model.wait_record_stop_sema(len(cameras), timeout=RECORD_CLOSE_TIMEOUT):
+                logger.warning("Not all calibration videos closed in time, some last frames may be missing")
 
     failed = "miss-execution"
     try:
