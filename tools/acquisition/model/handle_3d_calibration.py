@@ -108,6 +108,13 @@ default_params = dict(
     # gain=1,
     # gamma: 0.7
 )
+# for a calibration with ambient (room) light instead of the IR one: ~10x the light of default_params
+# (exposure 4.5 ms, camera default gain 1 dB): 20 ms still allows 40 fps and limits the motion blur, + 7 dB gain.
+ambient_params = dict(
+    default_params,
+    exposure=float(os.getenv("AUTOTRAINER_3D_CALIB_AMBIENT_EXPOSURE", "20000")),
+    gain=float(os.getenv("AUTOTRAINER_3D_CALIB_AMBIENT_GAIN", "8")),
+)
 
 
 def process_capture(src_dir, on_frame: Optional[Callable[[int, int, dict], None]] = None) -> dict:
