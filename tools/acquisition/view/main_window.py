@@ -44,6 +44,7 @@ from autotrainer.api.event import ReasonContext, build_event
 from autotrainer.core import EventManager, Offset3DTuple, AnimalSubject, SystemConfiguration, CameraConfiguration, \
     calculate_std_dev_manual, ProjectInfo, get_perf_now
 from autotrainer.core.analysis.autoclamp_evasion_detector import AutoClampEvasionDetector
+from autotrainer.core.analysis.watchdog_monitor import WatchdogItems
 from autotrainer.core.animal.animal_subject import AnimalPelletCounts
 from autotrainer.core.capture import CaptureProcessStatus
 from autotrainer.core.configuration import DEFAULT_3D_CALIB_DIR_NAME
@@ -76,7 +77,7 @@ from autotrainer.pyside.xyz_label import XYZQLabel
 from tools.acquisition.model.behavior_model import EmergencyControlSource
 
 from tools.autotrainer_version import __version__ as app_version
-from tools.acquisition.model.app_model import AppModel, WatchdogItems
+from tools.acquisition.model.app_model import AppModel
 from tools.acquisition.model.app_model_status import AppModelStatus
 from tools.acquisition.model.handle_3d_calibration import make_3d_calib
 from tools.acquisition.model.user_preferences import UserPreferences
@@ -207,7 +208,7 @@ class MainWindow(QMainWindow):
 
         self.running_status_changed.connect(self._set_start_or_stop)
         #
-        self._reload_animals(self._app_model.animals)  # after all property_changed connect above
+        self._reload_animals(app_model.animals)  # after all property_changed connect above
         #
         # then after everything:
         self._set_reset_vat_text()
@@ -218,7 +219,9 @@ class MainWindow(QMainWindow):
         watchdog_timer.timeout.connect(app_model.refresh_main_watchdog)
         watchdog_timer.start(1000)  # every 1s
         app_model.analysis.watchdog_monitor.register_watchdog(
-            WatchdogItems.MAIN_UI_THREAD, lambda: app_model.main_watchdog_perf_c)
+            WatchdogItems.MAIN_UI_THREAD, lambda: app_model.main_watchdog_perf_c,
+            monitored_thread=threading.main_thread(),
+        )
 
     @property
     def app_model(self) -> AppModel:
@@ -2013,8 +2016,9 @@ class MainWindow(QMainWindow):
         combo.setCurrentIndex(plan_combo_index)
 
     @invoke_method
-    def _on_app_model_configuration_loaded(self, config):
-        self._set_training_plans(self._app_model.training_plans)
+    def _on_app_model_configuration_loaded(self, config: SystemConfiguration):
+        app_model = self._app_model
+        self._set_training_plans(app_model.training_plans)
 
     @invoke_method
     def _on_inference_analysis_result_ready(self, prj: ProjectInfo, rsp: IntertrialResponse):

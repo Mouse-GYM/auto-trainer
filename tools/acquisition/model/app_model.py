@@ -63,6 +63,7 @@ from autotrainer.core import AnimalSubject, FixedArrayMultiQueue
 from autotrainer.core.analysis.alarm_monitor import EmergencyReason
 from autotrainer.core.analysis.detector import GroupBaseDetector
 from autotrainer.core.analysis.system_fault_monitor import SystemFaultReason
+from autotrainer.core.analysis.watchdog_monitor import WatchdogItems
 from autotrainer.core.configuration.json_compat import SystemConfigurationJSONEncoder
 from autotrainer.core.helpers import has_kwarg
 from autotrainer.core.interfaces import RecordingEndingReason
@@ -342,14 +343,6 @@ class AppModelEvents:
 
     current_day_changed = EventHandler[Callable[[date], None]]
 
-
-class WatchdogItems(str, enum.Enum):
-
-    MAIN_UI_THREAD = "main_ui_thread"
-    DEVICE_READER = "device_reader"
-    DEVICE_WRITER = "device_writer"
-    POSE_PROCESS = "pose_process"
-    POSE_DATA_MONITOR_PROC = "pose_data_monitor_proc"
 
 
 class OkCallBackT1(Protocol):
