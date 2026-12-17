@@ -382,7 +382,16 @@ class MainWindow(QMainWindow):
             self._app_model_status_combo.setEnabled(True)
 
     def _on_system_mode_combo_changed(self, idx: int):
+        app_model = self._app_model
         status = self._app_model_status_combo.itemData(idx)
+        if (app_model.cam_offsets_missing
+                and status in {AppModelStatus.ANIMAL_IN_DEVICE, AppModelStatus.ANIMAL_IN_TRAINING}):
+            # the popup disables these, but its items are only refreshed when it's shown
+            with signals_blocked(self._app_model_status_combo):
+                self._app_model_status_combo.setCurrentIndex(self._app_model_status_combo.findData(app_model.status))
+            self._warned_invalid_dcs_config = False
+            self._check_diamond_triangle_config()
+            return
         if status == AppModelStatus.IDLE:
             self._on_capture_start_stop(False)
         elif status == AppModelStatus.ACQUIRING:
@@ -1038,7 +1047,8 @@ class MainWindow(QMainWindow):
     def _check_diamond_triangle_config(self):
         if self._warned_invalid_dcs_config:
             return
-        if not self.has_fully_valid_dcs:
+        cam_offsets_missing = self._app_model.cam_offsets_missing
+        if cam_offsets_missing or not self.has_fully_valid_dcs:
             self._warned_invalid_dcs_config = True
             title = "Missing, or invalid, Diamond-Triangle config"
             text = textwrap.dedent("""
@@ -1047,6 +1057,9 @@ class MainWindow(QMainWindow):
                 1) Use the Set and Send buttons in the Hardware Control Panel to move the pellet spoon to a typical delivery position.\n
                 2) Start the calibration using the Tools ->Calibrate Coordinate System menu item. You will be notified when the calibration is complete.\n
                 """)
+            if cam_offsets_missing:
+                text += (f"\n{DEFAULT_CAM_OFFSET_FILE_NAME} is missing: only Running is allowed until this calibration "
+                         f"is done, not Animal in device nor Animal in training.\n")
             self._show_msg_box(title, text, QMessageBox.Icon.Warning)
 
     def close(self):
@@ -1319,9 +1332,10 @@ class MainWindow(QMainWindow):
                 dcs_cfg = None
             reload_in_progress = app_model.hw_config_reload_in_progress
             for status, enabled in (
-                (AppModelStatus.ANIMAL_IN_DEVICE, not reload_in_progress),
+                (AppModelStatus.ANIMAL_IN_DEVICE, not reload_in_progress and not app_model.cam_offsets_missing),
                 (AppModelStatus.ANIMAL_IN_TRAINING,
-                 not reload_in_progress and dcs_cfg is not None and dcs_cfg.fully_valid),
+                 not reload_in_progress and not app_model.cam_offsets_missing
+                 and dcs_cfg is not None and dcs_cfg.fully_valid),
             ):
                 item = combo.model().item(combo.findData(status))
                 prev_flags = item.flags()

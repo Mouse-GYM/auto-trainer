@@ -260,6 +260,10 @@ def api_training_mode_to_training_mode(mode: ApiTrainingMode) -> Optional[Traini
 
 _CALIBRATION_STATUSES = frozenset({AppModelStatus.CALIBRATION_3D, AppModelStatus.CALIBRATION_DCS})
 # the states in which the main window disables its training-mode selector
+# refused until the diamond-triangle calibration wrote the camera offsets: without them only ACQUIRING is allowed,
+# to run that calibration.
+_REQUIRE_CAM_OFFSETS = frozenset({AppModelStatus.ANIMAL_IN_DEVICE, AppModelStatus.ANIMAL_IN_TRAINING})
+
 _TRAINING_MODE_LOCKED_STATUSES = frozenset({AppModelStatus.ANIMAL_IN_TRAINING, *_CALIBRATION_STATUSES})
 
 _BLOCKED_DURING_HW_CONFIG_RELOAD = frozenset({
@@ -601,6 +605,7 @@ class AppModel(ObservableObject):
             inference = inference_model
         self._inference: Union[InferenceProtocol, InferenceModel] = inference
         self._pose_algorithm: Optional[PoseAlgorithm] = None
+        self._cam_offsets_missing = False
 
         #
 
@@ -813,6 +818,17 @@ class AppModel(ObservableObject):
         self.property_changed(self.Props.HW_CONFIG_RELOAD_IN_PROGRESS, False, True)
         self._refresh_can_reload_hw_config()
 
+    @property
+    def cam_offsets_missing(self) -> bool:
+        """True if the 3d calibration in use has no camera offsets yet: diamond-triangle calibration to be run"""
+        return self._cam_offsets_missing
+
+    def _check_cam_offsets(self, target: AppModelStatus):
+        if self._cam_offsets_missing and target in _REQUIRE_CAM_OFFSETS:
+            raise InvalidTargetAppModelStatus(
+                f"Cannot change to {target.name} without {DEFAULT_CAM_OFFSET_FILE_NAME}, "
+                f"run the coordinate system calibration first (in Running mode)")
+
     def check_target_status_valid(self, target: AppModelStatus):
         current_status = self._status
         if target != current_status:
@@ -822,6 +838,7 @@ class AppModel(ObservableObject):
             if self._hw_config_reload_in_progress and target in _BLOCKED_DURING_HW_CONFIG_RELOAD:
                 raise InvalidTargetAppModelStatus(
                     f"New status {target} refused while the motor/move config reload is in progress")
+        self._check_cam_offsets(target)
         if target == AppModelStatus.ANIMAL_IN_TRAINING:
             dcs_cfg = self._behavior.algorithm.diamond_triangle_config
             valid_dcs = dcs_cfg is not None and dcs_cfg.fully_valid
@@ -891,6 +908,7 @@ class AppModel(ObservableObject):
         ).expanduser()
         self._calib_dir = calib_src_dir
         logger.info("loading calib from %s", calib_src_dir)
+        self._cam_offsets_missing = False
         if calib_src_dir.exists():
             stereo_params = load_calib_stereo_params(
                 calib_src_dir.joinpath('camera_matrix', 'stereo_params.pickle')
@@ -910,6 +928,7 @@ class AppModel(ObservableObject):
                 # x/y/z offsets cancel in the measured diamond-triangle offset.
                 cam_offsets = make_cam_offsets_dict()
                 cam_offsets.update(x_off=0., y_off=0., z_off=0.)
+                self._cam_offsets_missing = True
                 logger.warning("%s not found, using default camera offsets until diamond-triangle calibration: %s",
                                path_offsets.as_posix(), cam_offsets)
         else:
@@ -1798,6 +1817,11 @@ class AppModel(ObservableObject):
             if len(cur_errors) > 0:
                 self.on_error("Refusing start-acquisition, configuration error(s)",
                               f"Errors:\n{pprint.pformat(cur_errors)}")
+                return False
+            try:
+                self._check_cam_offsets(target_status)
+            except InvalidTargetAppModelStatus as err:
+                self.on_error("Refusing start-acquisition", str(err))
                 return False
             if self._acquisition_starting:
                 logger.warning("Acquisition already starting")
