@@ -259,11 +259,11 @@ def api_training_mode_to_training_mode(mode: ApiTrainingMode) -> Optional[Traini
 
 
 _CALIBRATION_STATUSES = frozenset({AppModelStatus.CALIBRATION_3D, AppModelStatus.CALIBRATION_DCS})
-# the states in which the main window disables its training-mode selector
 # refused until the diamond-triangle calibration wrote the camera offsets: without them only ACQUIRING is allowed,
 # to run that calibration.
 _REQUIRE_CAM_OFFSETS = frozenset({AppModelStatus.ANIMAL_IN_DEVICE, AppModelStatus.ANIMAL_IN_TRAINING})
 
+# the states in which the main window disables its training-mode selector
 _TRAINING_MODE_LOCKED_STATUSES = frozenset({AppModelStatus.ANIMAL_IN_TRAINING, *_CALIBRATION_STATUSES})
 
 _BLOCKED_DURING_HW_CONFIG_RELOAD = frozenset({
