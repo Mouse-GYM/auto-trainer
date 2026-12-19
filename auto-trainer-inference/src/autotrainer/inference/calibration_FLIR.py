@@ -286,6 +286,10 @@ def refine_corners(image, initial_corner, window_size):
     x, y = int(initial_corner[0]), int(initial_corner[1])
     corner_region = image[max(0, y - half_window):y + half_window, max(0, x - half_window):x + half_window]
     
+    # Stretch the region to the full range first: the frame's preprocessing stretches on whole-frame statistics,
+    # so a background brighter than the board leaves it low contrast, below Canny's fixed thresholds (no edges).
+    corner_region = cv2.normalize(corner_region, None, 0, 255, cv2.NORM_MINMAX)
+
     # Apply edge detection (Canny Edge Detector)
     edges = cv2.Canny(corner_region, 25, 100)
     
