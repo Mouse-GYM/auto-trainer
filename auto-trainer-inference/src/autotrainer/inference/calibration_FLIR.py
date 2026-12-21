@@ -11,8 +11,10 @@ import pickle
 import shutil
 import yaml
 import math
+import collections
+import concurrent.futures
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Callable
 
 import cv2
 import numpy as np
@@ -284,6 +286,10 @@ def refine_corners(image, initial_corner, window_size):
     x, y = int(initial_corner[0]), int(initial_corner[1])
     corner_region = image[max(0, y - half_window):y + half_window, max(0, x - half_window):x + half_window]
     
+    # Stretch the region to the full range first: the frame's preprocessing stretches on whole-frame statistics,
+    # so a background brighter than the board leaves it low contrast, below Canny's fixed thresholds (no edges).
+    corner_region = cv2.normalize(corner_region, None, 0, 255, cv2.NORM_MINMAX)
+
     # Apply edge detection (Canny Edge Detector)
     edges = cv2.Canny(corner_region, 25, 100)
     
@@ -425,8 +431,104 @@ def rgb2gray_matlab(frame_bgr):
     return gray.astype(np.float64) / 255.0
 
 
+_GRAY_LEVELS = np.arange(256, dtype=np.uint8).reshape(1, 256)
+
+
+def _preprocess_gray(gray, gamma):
+    """ same result as:
+        gray = rgb2gray_matlab(gray)
+        limout_low, limout_high = stretchlim_like_matlab(gray, tol=(0.01, 0.99))
+        gamma_pre = (np.log(np.mean(gray)) / np.log(0.5)) * 1.5
+        limin_low, limin_high = np.percentile(gray.ravel(), [5, 95])
+        gray = imadjust_like_matlab(gray, (limin_low, limin_high), (limout_low, limout_high), gamma_pre)
+        gray = np.clip(gray * 255.0, 0, 255).astype(np.uint8)
+        gray = adjust_gamma(gray, gamma=gamma)
+    but ~4x faster: the per pixel steps only depend on the pixel uint8 level, so they are computed once
+    for the 256 levels and applied with a lookup table. The mean and percentiles are still computed on
+    the full float image (not to change their rounding), stretchlim on the same histogram counts.
+    (bit-exact checked on 2064 frames of a 3d-calib capture.)
+    """
+    levels_gray = rgb2gray_matlab(_GRAY_LEVELS).ravel()  # float gray value of each of the 256 levels
+    float_gray = levels_gray[gray]  # == rgb2gray_matlab(gray)
+    # stretchlim_like_matlab(float_gray, tol=(0.01, 0.99)) from the levels counts:
+    levels_uint8 = np.round(np.clip(levels_gray, 0, 1) * 255).astype(np.uint8)
+    hist, _ = np.histogram(levels_uint8, bins=256, range=(0, 255), weights=np.bincount(gray.ravel(), minlength=256))
+    cdf = np.cumsum(hist) / np.sum(hist)
+    limout_low, limout_high = np.searchsorted(cdf, 0.01) / 255.0, np.searchsorted(cdf, 0.99) / 255.0
+    gamma_pre = (np.log(np.mean(float_gray)) / np.log(0.5)) * 1.5
+    limin_low, limin_high = np.percentile(float_gray.ravel(), [5, 95])
+    lut = imadjust_like_matlab(levels_gray, (limin_low, limin_high), (limout_low, limout_high), gamma_pre)
+    lut = np.clip(lut * 255.0, 0, 255).astype(np.uint8)
+    lut = adjust_gamma(lut.reshape(1, 256), gamma=gamma).ravel()
+    return cv2.LUT(gray, lut)
+
+
+def _detect_corners(img, index, cbcol, cbrow, gamma):
+    """ per frame part of create_corner_matrix: preprocessing, chessboard corners and their refinement.
+    returns ((h, w), gray, ret, corners, score, corrected_points) """
+    h, w = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = _preprocess_gray(gray, gamma)
+
+    # Find the chess board corners
+    ret, corners = cv2.findChessboardCorners(gray, (cbcol, cbrow), None)
+    score = None
+    corrected_points = []
+    if ret:
+        mean_pix_dist = average_chessboard_distance(corners, (cbcol, cbrow))
+        window_size = int(round(mean_pix_dist*1.5))
+
+        # Fits lines to the intersecting squares to refine corner position
+        score = score_grid(np.reshape(np.squeeze(corners),(cbrow,cbcol,2)))
+
+        # Iterate through each point and apply correction
+        for c in range(np.shape(corners)[0]):
+            try:
+                corrected_c = refine_corners(gray, corners[c, 0, :], window_size)
+                # a refined corner outside the window it was searched in can't be right
+                # (e.g. nearly parallel fitted lines from noise edges, seen up to 2600 px off):
+                half_window = window_size // 2
+                if (abs(float(corrected_c[0]) - int(corners[c, 0, 0])) > half_window
+                        or abs(float(corrected_c[1]) - int(corners[c, 0, 1])) > half_window):
+                    raise ValueError(f"refined corner outside its search window: {corrected_c}")
+                corrected_points.append([corrected_c])  # Maintain (1, 2) shape for each point
+            except Exception as err:
+                # e.g. no edge found around the corner (blurred frame): cv2.fitLine fails with count > 0 assertion
+                logger.warning(f"Index {index} - c {c} refine failed, err=%s", err)
+    return (h, w), gray, ret, corners, score, corrected_points
+
+
+def _detect_frames(cap_list, frame_indices, cbcol, cbrow, gamma):
+    """ yields (index, [_detect_corners() result or None if not read, per camera]) in frame_indices order.
+
+    NB: the frames are processed in parallel threads (opencv and numpy release the GIL), ~3.7x faster on AGX,
+    all decisions stay in the caller, in frame order, so the results are the same as processing them one by one.
+    The videos are read sequentially when possible (seeking each frame is slower, same frames).
+    """
+    n_workers = max(1, (os.cpu_count() or 2) - 2)
+    next_pos = [0] * len(cap_list)
+    pending = collections.deque()
+    with concurrent.futures.ThreadPoolExecutor(n_workers, thread_name_prefix="calib-corners") as executor:
+        for index in frame_indices:
+            futures = []
+            for k, cap in enumerate(cap_list):
+                if next_pos[k] != index:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+                ret, img = cap.read()
+                next_pos[k] = index + 1
+                futures.append(executor.submit(_detect_corners, img, index, cbcol, cbrow, gamma) if ret else None)
+            pending.append((index, futures))
+            if len(pending) >= 2 * n_workers:  # bounded, not to hold the whole videos in memory
+                done_index, done_futures = pending.popleft()
+                yield done_index, [f.result() if f is not None else None for f in done_futures]
+        while pending:
+            done_index, done_futures = pending.popleft()
+            yield done_index, [f.result() if f is not None else None for f in done_futures]
+
+
 def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camera_pos=None,
-                         alpha=1, quality=0.9, calibrate=False):
+                         alpha=1, quality=0.9, calibrate=False,
+                         on_frame: Optional[Callable[[int, int, dict], None]] = None, min_pairs: int = 1):
     """
     
     src_dir (str): Path created by make_new_calibration
@@ -450,7 +552,15 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         
     calibrate : bool
         Can be set to false while refining other variables
-    
+
+    on_frame: callable(count, num_frames, stats), optional
+        Called before processing each frame (progress), can raise to abort the processing.
+        stats: {'found': {cam: frames with corners found}, 'pairs': good pairs kept so far}
+
+    min_pairs: int
+        Minimum number of good pairs needed to calibrate, raises RuntimeError if fewer.
+
+    Returns a dict: num_frames, found, pairs, and when calibrated reproj_error {cam: mean px}, stereo_rms (px).
     """
     
     # Gather calib variables
@@ -531,57 +641,30 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         yaml.dump(metadata, file)
     
     keep_list = []
+    found = {cam: 0 for cam in cam_names}
     centers_prev = [0,0,0,0]
     h = 0
     w = 0
-    for index in frame_indices:
+    for count, (index, cam_results) in enumerate(_detect_frames(cap_list, frame_indices, cbcol, cbrow, gamma)):
+        if on_frame is not None:
+            on_frame(count, num_frames, {'found': dict(found), 'pairs': len(keep_list)})
         keep_test = True
         corner_cams = []
         img_cams = []
         score_count = []
-        for cap, cam in zip(cap_list, cam_names):
-        
-        # Loop through the frame indices
-        
-            # Set the video position to the current frame index
-            cap.set(cv2.CAP_PROP_POS_FRAMES, index)
-            
-            # Read the frame
-            ret, img = cap.read()
-            if not ret:
+        for cam_result, cam in zip(cam_results, cam_names):
+            if cam_result is None:
                 print(f"Warning: Could not read frame at index {index}")
                 continue
-            h, w = img.shape[:2]
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            gray = rgb2gray_matlab(gray)
-            limout_low, limout_high = stretchlim_like_matlab(gray, tol=(0.01, 0.99))
-            gamma_pre = (np.log(np.mean(gray)) / np.log(0.5)) * 1.5
-            limin_low, limin_high = np.percentile(gray.ravel(), [5, 95])
-            gray = imadjust_like_matlab(gray, (limin_low, limin_high), (limout_low, limout_high), gamma_pre)
-            gray = np.clip(gray * 255.0, 0, 255).astype(np.uint8)
-            gray = adjust_gamma(gray, gamma=gamma)
-        
-            # Find the chess board corners
-            ret, corners = cv2.findChessboardCorners(gray, (cbcol, cbrow), None)
-            
+            (h, w), gray, ret, corners, score, corrected_points = cam_result
+
             # If found, add object points, image points (after refining them)
             if ret:
-                mean_pix_dist = average_chessboard_distance(corners, (cbcol, cbrow))
-                window_size = int(round(mean_pix_dist*1.5))
-                
-                # Fits lines to the intersecting squares to refine corner position
-                score = score_grid(np.reshape(np.squeeze(corners),(cbrow,cbcol,2)))
-                
-                # Initialize an empty list to store corrected points
-                corrected_points = []
-                # Iterate through each point and apply correction
-                for c in range(np.shape(corners)[0]):
-                    try:
-                        corrected_c = refine_corners(gray, corners[c, 0, :], window_size)
-                        corrected_points.append([corrected_c])  # Maintain (1, 2) shape for each point
-                    except Exception as err:
-                        logger.exception(f"Index {index} - c {c} err=%s", err)
-                        # keep_test = False
+                found[cam] += 1
+                if keep_test and len(corrected_points) != np.shape(corners)[0]:
+                    # some corners couldn't be refined: this pair would miss points and fail the calibration
+                    print(f"Corners refinement failed: {cam} cam at {index}")
+                    keep_test = False
                 if keep_test:
                     # Convert corrected_points to a numpy array with shape (30, 1, 2)
                     corners_refined = np.array(corrected_points)[:,:,:,0]
@@ -661,7 +744,13 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
     # Release the video capture object
     for cap in cap_list:
         cap.release()
-    
+    stats = {'num_frames': num_frames, 'found': found, 'pairs': len(keep_list)}
+    if calibrate and len(keep_list) < max(1, min_pairs):
+        found_str = ", ".join(f"{cam} {n}" for cam, n in found.items())
+        raise RuntimeError(f"Only {len(keep_list)} good checkerboard pairs found in {num_frames} frames "
+                           f"(minimum {max(1, min_pairs)}), corners found in: {found_str} frames. "
+                           f"Check the board is clearly visible by both cameras during the moves")
+
     
 
     # Perform calibration for each cameras and store the matrices as a pickle file
@@ -708,6 +797,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
                 "Mean re-projection error for %s images: %.3f pixels "
                 % (cam, mean_error / len(objpoints[cam]))
             )
+            stats.setdefault('reproj_error', {})[cam] = mean_error / len(objpoints[cam])
 
         camera_pair = [[cam_names[0], cam_names[1]]]
         for pair in camera_pair:
@@ -734,6 +824,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
                 criteria=criteria,
                 flags=cv2.CALIB_FIX_INTRINSIC,
             )
+            stats['stereo_rms'] = retval
 
             # Stereo Rectification
             rectify_scale = alpha  # Free scaling parameter check this https://docs.opencv.org/2.4/modules/calib3d/doc/camera_calibration_and_3d_reconstruction.html#fisheye-stereorectify
@@ -779,6 +870,7 @@ def create_corner_matrix(src_dir, num_frames: Optional[int] = 50, gamma=1, camer
         print("Camera calibration done!")
     else:
         print("Corners extracted!")
+    return stats
     
 
 def read_pickle(filename):

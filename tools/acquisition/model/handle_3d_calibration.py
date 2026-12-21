@@ -2,7 +2,7 @@ import collections
 import os
 import time
 import dataclasses
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable, Tuple
 from pathlib import Path
 
 from autotrainer.core import (
@@ -23,6 +23,13 @@ logger = get_verbose_logger(__name__)
 
 SCALE_MOTOR_COORDS = float(os.getenv("AUTOTRAINER_3D_CALIB_SCALE_MOTOR_COORDS", "1"))
 # optional to scale down motor coords during move. use 0.5 for instance.
+
+RECORD_CLOSE_TIMEOUT = 60  # seconds, for the cameras video record threads to write all queued frames.
+MIN_GOOD_PAIRS = 10  # fewer good checkerboard pairs (both cameras) fails the processing.
+
+
+class Calibration3dCancelled(Exception):
+    pass
 
 x, y, z = 'xyz'
 
@@ -101,9 +108,16 @@ default_params = dict(
     # gain=1,
     # gamma: 0.7
 )
+# for a calibration with ambient (room) light instead of the IR one: ~2.8x the light of default_params
+# (exposure 4.5 ms, camera default gain 1 dB): 2x the exposure (limits the motion blur) + 3 dB gain.
+ambient_params = dict(
+    default_params,
+    exposure=float(os.getenv("AUTOTRAINER_3D_CALIB_AMBIENT_EXPOSURE", "9000")),
+    gain=float(os.getenv("AUTOTRAINER_3D_CALIB_AMBIENT_GAIN", "4")),
+)
 
 
-def process_capture(src_dir):
+def process_capture(src_dir, on_frame: Optional[Callable[[int, int, dict], None]] = None) -> dict:
     # Can be set to false while refining other variables
     calibrate = True
     # Of no consequence??
@@ -121,7 +135,7 @@ def process_capture(src_dir):
         'camLazi': -55,
         'camRazi': -5,
     }
-    calibration_FLIR.create_corner_matrix(
+    return calibration_FLIR.create_corner_matrix(
         src_dir,
         num_frames=num_frames,
         gamma=gamma,
@@ -129,6 +143,8 @@ def process_capture(src_dir):
         alpha=alpha,
         quality=quality,
         calibrate=calibrate,
+        on_frame=on_frame,
+        min_pairs=MIN_GOOD_PAIRS,
     )
 
 
@@ -138,7 +154,10 @@ def make_3d_calib(
     # record_mode: VideoRecordMode = VideoRecordMode.TRIGGER,
     *,
     scale_motor_coords: float = SCALE_MOTOR_COORDS,
-) -> Path:
+    is_cancelled: Callable[[], bool] = lambda: False,
+    on_progress: Callable[[str, int, int], None] = lambda text, value, total: None,  # total=0 for busy
+) -> Tuple[Path, dict]:
+    """ returns the result dir and the processing stats (see calibration_FLIR.create_corner_matrix) """
     record_mode: VideoRecordMode = VideoRecordMode.TRIGGER  # only working with this one for now,
     scale_motor_coords = min(1, max(0, scale_motor_coords))  # ensure it stays in [0, 1]
     # given/because of bad paths otherwise used by the recording side.
@@ -190,6 +209,10 @@ def make_3d_calib(
     src_dir = Path(
         calibration_FLIR.make_new_calibration(square_size, row_ct, col_ct, oversample, sess_path.location))
 
+    def check_cancelled():
+        if is_cancelled():
+            raise Calibration3dCancelled("3D calibration cancelled")
+
     def wait_cams_capture_status(capture_status: CaptureProcessStatus, timeout: float = 3):
         p_before = get_perf_now()
         p_timeout = p_before + timeout
@@ -200,6 +223,8 @@ def make_3d_calib(
 
     def prepare():
         logger.notice("Preparing ..")
+        on_progress("Preparing: homing", 0, 0)
+        check_cancelled()
         #
         logger.info("Connecting to HW ..")
         hard.connect(app_model.message_handler.input_queue)
@@ -211,7 +236,9 @@ def make_3d_calib(
             tokens.add(token)
         #
         logger.verbose("Setting start position")
+        on_progress("Preparing: moving to start position", 0, 0)
         for coord, value in start:
+            check_cancelled()
             tokens.clear()
             with hard.wait_pending_command_acked(tokens):
                 token = coord2m[coord](value)
@@ -219,6 +246,8 @@ def make_3d_calib(
                     raise RuntimeError(f"Failed to execute move: {coord} -> {value}.")
                 tokens.add(token)
         #
+        check_cancelled()
+        on_progress("Preparing: starting cameras", 0, 0)
         for cam, cfg in zip(cameras, cams_before_cfg):
             params = cam_params.copy()
             params["primary"] = cfg.params.get("primary", "off")
@@ -261,7 +290,9 @@ def make_3d_calib(
                 logger.info("%s: capture start ..", cam.name)
                 cam.on_capture_start()
 
+        check_cancelled()
         if record_mode == VideoRecordMode.TRIGGER:
+            app_model.drain_record_stop_sema()  # ensure only this recording end is waited in run()
             logger.info("Triggering recording")
             for cam in cameras:
                 cam.on_trigger_recording(True)
@@ -277,7 +308,9 @@ def make_3d_calib(
 
         tokens = set()
         # execute each move and wait it's acked before going next
-        for coord, value in moves:
+        for idx, (coord, value) in enumerate(moves):
+            check_cancelled()  # only between moves: a move already sent still completes
+            on_progress(f"Moving: {idx + 1}/{len(moves)}", idx, len(moves))
             logger.verbose("coord-%s -> %s", coord, value)
             tokens.clear()
             with hard.wait_pending_command_acked(tokens):
@@ -292,11 +325,20 @@ def make_3d_calib(
             for cam in reversed(cameras):
                 cam.on_trigger_recording(False)
             wait_cams_capture_status(CaptureProcessStatus.RUNNING, 15)
+            # RUNNING is set as soon as the end of recording is queued, the video record threads may still
+            # be writing queued frames: they would be lost if the cameras are stopped before they finish.
+            logger.info("Waiting cameras finish writing their videos")
+            on_progress("Finishing videos", 0, 0)
+            if not app_model.wait_record_stop_sema(len(cameras), timeout=RECORD_CLOSE_TIMEOUT):
+                logger.warning("Not all calibration videos closed in time, some last frames may be missing")
 
     failed = "miss-execution"
     try:
         prepare()
         run()
+    except Calibration3dCancelled as err:
+        logger.notice("3d calib cancelled")
+        failed = err
     except Exception as err:
         logger.exception("Could not prepare and run 3d calib: %s", err)
         failed = err
@@ -331,8 +373,18 @@ def make_3d_calib(
         logger.verbose("%s -> %s", vp.as_posix(), target.as_posix())
         vp.rename(target)
 
+    def on_frame(count, num_frames, stats):
+        check_cancelled()
+        if count + 1 < num_frames:
+            found = ", ".join(f"{cam} {n}" for cam, n in stats['found'].items())
+            on_progress(f"Processing frames: {count + 1}/{num_frames}\n"
+                        f"corners found: {found}\ngood pairs kept: {stats['pairs']}", count, num_frames)
+        else:  # last frame, then computing calibration which can't be cancelled
+            on_progress("Computing calibration (can't be cancelled)", 0, 0)
+
     logger.notice("Processing capture in %s", src_dir)
-    process_capture(src_dir.as_posix())
+    stats = process_capture(src_dir.as_posix(), on_frame=on_frame)
+    on_progress("Finishing", 0, 0)
 
     # strip the session prefix from any path in the resulting processed directory:
     prefixed_str = f"{sess_path.prefix}_"
@@ -343,6 +395,6 @@ def make_3d_calib(
             renamed += 1
     logger.debug("renamed %s files from session and 3d processing", renamed)
 
-    logger.success("Successfully processed capture")
+    logger.success("Successfully processed capture: %s", stats)
 
-    return src_dir
+    return src_dir, stats

@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QDialog,
     QVBoxLayout,
+    QProgressDialog,
+    QInputDialog,
 )
 import qtawesome as qta
 from autotrainer.api import ApiEmergencyStopReason, ApiEmergencyResumeReason
@@ -79,13 +81,16 @@ from tools.acquisition.model.behavior_model import EmergencyControlSource
 from tools.autotrainer_version import __version__ as app_version
 from tools.acquisition.model.app_model import AppModel
 from tools.acquisition.model.app_model_status import AppModelStatus
-from tools.acquisition.model.handle_3d_calibration import make_3d_calib
+from tools.acquisition.model.handle_3d_calibration import make_3d_calib, Calibration3dCancelled, ambient_params
 from tools.acquisition.model.user_preferences import UserPreferences
 from tools.acquisition.view.main_content import MainContent
 from tools.acquisition.view.preferences_dialog import PreferencesDialog
 from tools.acquisition.view.debug_content import DebugView
 
 logger = get_verbose_logger(__name__)
+
+CALIB_3D_LIGHTING_IR = "IR"
+CALIB_3D_LIGHTING_AMBIENT = "Ambient light (longer exposure + gain)"
 
 _this_dir = Path(__file__).parent.resolve()
 
@@ -157,6 +162,9 @@ class MainWindow(QMainWindow):
         self._debug_view: Optional[DebugView] = None
         self._training_plan_index_by_plan_id: Dict[Optional[str], int] = {}
         self._diamond_triangle_calib_run = None
+        self._calib_3d_cancel_event: Optional[threading.Event] = None  # not None while a 3d-calib is running
+        self._calib_3d_progress_dialog: Optional[QProgressDialog] = None
+        self._calib_3d_lighting = CALIB_3D_LIGHTING_IR  # last one used, for retries
         self._warned_invalid_dcs_config = False
 
         self._is_special_build_var = os.getenv("AUTOTRAINER_IS_SPECIAL_BUILD")
@@ -377,7 +385,16 @@ class MainWindow(QMainWindow):
             self._app_model_status_combo.setEnabled(True)
 
     def _on_system_mode_combo_changed(self, idx: int):
+        app_model = self._app_model
         status = self._app_model_status_combo.itemData(idx)
+        if (app_model.cam_offsets_missing
+                and status in {AppModelStatus.ANIMAL_IN_DEVICE, AppModelStatus.ANIMAL_IN_TRAINING}):
+            # the popup disables these, but its items are only refreshed when it's shown
+            with signals_blocked(self._app_model_status_combo):
+                self._app_model_status_combo.setCurrentIndex(self._app_model_status_combo.findData(app_model.status))
+            self._warned_invalid_dcs_config = False
+            self._check_diamond_triangle_config()
+            return
         if status == AppModelStatus.IDLE:
             self._on_capture_start_stop(False)
         elif status == AppModelStatus.ACQUIRING:
@@ -806,7 +823,35 @@ class MainWindow(QMainWindow):
             except StopIteration:
                 pass
 
-    def on_3d_calibrate(self, is_toggled):
+    def on_3d_calibrate(self, is_toggled, *, ask_lighting: bool = True):
+        if not is_toggled and self._calib_3d_cancel_event is not None:
+            # unchecking the action while running cancels it, the action is unchecked once it ended.
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(True)
+            self._cancel_3d_calibration()
+            return
+        if is_toggled and self._calib_3d_cancel_event is not None:
+            logger.warning("3d-calib already running")
+            return
+        if is_toggled and ask_lighting:
+            # the camera settings only apply during the calibration, restored after it.
+            items = [CALIB_3D_LIGHTING_IR, CALIB_3D_LIGHTING_AMBIENT]
+            item, ok = QInputDialog.getItem(
+                self, "3D calibration", "Lighting:", items,
+                items.index(self._calib_3d_lighting), False)
+            if not ok:
+                with signals_blocked(self.make_3d_calib_action):
+                    self.make_3d_calib_action.setChecked(False)
+                return
+            self._calib_3d_lighting = item
+        if is_toggled and not self._app_model.is_target_status_valid(AppModelStatus.CALIBRATION_3D):
+            # e.g. acquisition still stopping: the action is re-enabled as soon as stop is requested.
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(False)
+            self._show_message("3D calibration not started",
+                               f"Cannot start 3D calibration while {self._app_model.status.value}, "
+                               f"wait the acquisition is fully stopped (Idle) and retry.")
+            return
         self.run_action.setEnabled(not is_toggled)
         if not is_toggled:
             return
@@ -814,10 +859,40 @@ class MainWindow(QMainWindow):
         prev_status, app_model.status = app_model.status, AppModelStatus.CALIBRATION_3D
         error = "Processing unfinished"
         result_dir: Path = None
+        stats: dict = {}
+        cancel_event = self._calib_3d_cancel_event = threading.Event()
+        # non-modal: progress + cancel, the app stays usable and a retry doesn't need an app restart.
+        progress = self._calib_3d_progress_dialog = QProgressDialog("Preparing ..", "Cancel", 0, 0, self)
+        lighting = self._calib_3d_lighting
+        progress.setWindowTitle(f"3D calibration ({lighting})")
+        progress.setWindowModality(Qt.WindowModality.NonModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(self._cancel_3d_calibration)
+        self._open_dialogs.append(progress)
+        progress.show()
+
+        @invoke_method
+        def on_progress(text: str, value: int, total: int):
+            if progress is not self._calib_3d_progress_dialog or cancel_event.is_set():
+                return  # ended or cancelling
+            progress.setLabelText(text)
+            progress.setMaximum(total)
+            progress.setValue(value)
+
         def handle_3d_calib():
-            nonlocal error, result_dir
+            nonlocal error, result_dir, stats
             try:
-                result_dir = make_3d_calib(self._app_model)
+                result_dir, stats = make_3d_calib(
+                    self._app_model,
+                    ambient_params if lighting == CALIB_3D_LIGHTING_AMBIENT else None,
+                    is_cancelled=lambda: cancel_event.is_set() or self._closing,
+                    on_progress=on_progress,
+                )
+            except Calibration3dCancelled as err:
+                logger.notice("3d-calib cancelled")
+                error = err
             except Exception as err:
                 logger.exception("3d-calib failed: %s", err)
                 error = err
@@ -826,28 +901,61 @@ class MainWindow(QMainWindow):
 
         @invoke_method
         def show_result(error):
+            self._calib_3d_cancel_event = None
+            self._calib_3d_progress_dialog = None
+            progress.canceled.disconnect(self._cancel_3d_calibration)
+            progress.hide()
+            try:
+                self._open_dialogs.remove(progress)
+            except ValueError:  # already closed with the app
+                pass
+            progress.deleteLater()
             self.run_action.setEnabled(True)
             self.make_3d_calib_action.setChecked(False)
             self.make_3d_calib_action.setEnabled(True)
             app_model.status = prev_status
             logger.verbose("3d-calib thread joined, error=%s", error)
             if error is not None:
-                self._post_api_event(build_event(ApiEventKind.calibration3dFailed, ReasonContext(reason=str(error))))
-                QMessageBox.warning(self, "3D calibration failed", f"Error received: {error}",
-                                    QMessageBox.StandardButton.Ok)
+                cancelled = isinstance(error, Calibration3dCancelled)
+                self._post_api_event(build_event(ApiEventKind.calibration3dFailed,
+                                                 ReasonContext(reason="Cancelled" if cancelled else str(error))))
+                if cancelled:
+                    self._show_3d_calib_retry_box("3D calibration cancelled", "3D calibration cancelled.")
+                else:
+                    self._show_3d_calib_retry_box("3D calibration failed", f"Error received: {error}")
                 return
             self._post_api_event(build_event(ApiEventKind.calibration3dCompleted))
             backup_path = None
             target_calib_dir = Path(self._preferences.configuration_location).joinpath(DEFAULT_3D_CALIB_DIR_NAME)
+            # let the user check the result before it replaces the calibration in use:
+            box = QMessageBox(self)
+            box.setWindowTitle("3D calibration finished")
+            box.setIcon(QMessageBox.Icon.Question)
+            found = ", ".join(f"{cam} {n}" for cam, n in stats.get("found", {}).items())
+            reproj = ", ".join(f"{cam} {err:.3f}" for cam, err in stats.get("reproj_error", {}).items())
+            box.setText(
+                f"Lighting: {lighting}\n"
+                f"Good pairs kept: {stats.get('pairs')} of {stats.get('num_frames')} frames\n"
+                f"Corners found in frames: {found}\n"
+                f"Mean re-projection error (px): {reproj}\n"
+                f"Stereo RMS error (px): {stats.get('stereo_rms', float('nan')):.3f}\n\n"
+                f"Keep it as the calibration in use ({target_calib_dir})?"
+                + ("\nThe current one is kept as a backup." if target_calib_dir.exists() else "")
+                + f"\n\nDiscarded, the result stays only in {result_dir}")
+            keep_button = box.addButton("Keep", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Discard", QMessageBox.ButtonRole.RejectRole)
+            retry_button = box.addButton("Discard and retry", QMessageBox.ButtonRole.ActionRole)
+            box.exec()
+            if box.clickedButton() is retry_button:
+                logger.notice("3d-calib result discarded, retrying: %s", result_dir)
+                with signals_blocked(self.make_3d_calib_action):
+                    self.make_3d_calib_action.setChecked(True)
+                self.on_3d_calibrate(True, ask_lighting=False)
+                return
+            if box.clickedButton() is not keep_button:
+                logger.notice("3d-calib result discarded: %s", result_dir)
+                return
             if target_calib_dir.exists():
-                rsp = QMessageBox.question(
-                    self,
-                    "3D calibration success",
-                    f"Calibration dir already exists ({target_calib_dir}),\n\n"
-                    f"do you want to replace ?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                if rsp != QMessageBox.StandardButton.Yes:
-                    return
                 now = datetime.now()
                 backup_path = target_calib_dir.parent.joinpath(f"{target_calib_dir.name}_{now.strftime(DATE_TIME_FORMAT)}")
                 target_calib_dir.rename(backup_path)
@@ -878,6 +986,56 @@ class MainWindow(QMainWindow):
                                          args=(executor_thread,), daemon=True)
         waiter_thread.start()
 
+    def _cancel_3d_calibration(self):
+        cancel_event = self._calib_3d_cancel_event
+        if cancel_event is None or cancel_event.is_set():
+            return
+        logger.notice("3d-calib cancel requested")
+        cancel_event.set()
+        progress = self._calib_3d_progress_dialog
+        if progress is not None and not self._closing:
+            # QProgressDialog hides itself when canceled, keep it shown until the calibration really ended:
+            for button in progress.findChildren(QPushButton):
+                button.setEnabled(False)  # NB: not setCancelButton(None), which deletes the button emitting
+            progress.setLabelText("Cancelling .. (after the current move or processing step)")
+            progress.setMaximum(0)
+            progress.show()
+
+    def _show_3d_calib_retry_box(self, title: str, text: str):
+        box = QMessageBox()
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setIcon(QMessageBox.Icon.Warning)
+
+        self._open_dialogs.append(box)
+
+        def remove():
+            try:
+                self._open_dialogs.remove(box)
+            except ValueError:  # safer
+                pass
+
+        def retry():
+            remove()
+            with signals_blocked(self.make_3d_calib_action):
+                self.make_3d_calib_action.setChecked(True)
+            self.on_3d_calibrate(True, ask_lighting=False)
+
+        retry_button = box.addButton("Retry calibration", QMessageBox.ButtonRole.AcceptRole)
+        retry_button.clicked.connect(retry)
+        #
+        button = box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        button.clicked.connect(remove)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.setModal(False)
+
+        def close_event(event):
+            remove()
+            event.accept()
+
+        box.closeEvent = close_event
+        box.show()
+
     @invoke_method
     def _show_msg_box(self, title, text, icon, *, modal: bool=False):
         box = QMessageBox()
@@ -892,7 +1050,8 @@ class MainWindow(QMainWindow):
     def _check_diamond_triangle_config(self):
         if self._warned_invalid_dcs_config:
             return
-        if not self.has_fully_valid_dcs:
+        cam_offsets_missing = self._app_model.cam_offsets_missing
+        if cam_offsets_missing or not self.has_fully_valid_dcs:
             self._warned_invalid_dcs_config = True
             title = "Missing, or invalid, Diamond-Triangle config"
             text = textwrap.dedent("""
@@ -901,6 +1060,9 @@ class MainWindow(QMainWindow):
                 1) Use the Set and Send buttons in the Hardware Control Panel to move the pellet spoon to a typical delivery position.\n
                 2) Start the calibration using the Tools ->Calibrate Coordinate System menu item. You will be notified when the calibration is complete.\n
                 """)
+            if cam_offsets_missing:
+                text += (f"\n{DEFAULT_CAM_OFFSET_FILE_NAME} is missing: only Running is allowed until this calibration "
+                         f"is done, not Animal in device nor Animal in training.\n")
             self._show_msg_box(title, text, QMessageBox.Icon.Warning)
 
     def close(self):
@@ -1173,9 +1335,10 @@ class MainWindow(QMainWindow):
                 dcs_cfg = None
             reload_in_progress = app_model.hw_config_reload_in_progress
             for status, enabled in (
-                (AppModelStatus.ANIMAL_IN_DEVICE, not reload_in_progress),
+                (AppModelStatus.ANIMAL_IN_DEVICE, not reload_in_progress and not app_model.cam_offsets_missing),
                 (AppModelStatus.ANIMAL_IN_TRAINING,
-                 not reload_in_progress and dcs_cfg is not None and dcs_cfg.fully_valid),
+                 not reload_in_progress and not app_model.cam_offsets_missing
+                 and dcs_cfg is not None and dcs_cfg.fully_valid),
             ):
                 item = combo.model().item(combo.findData(status))
                 prev_flags = item.flags()

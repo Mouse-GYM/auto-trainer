@@ -89,7 +89,7 @@ from autotrainer.inference import (
 )
 from autotrainer.inference.analysis import IntertrialResponse
 from autotrainer.inference.config import load_calib_stereo_params
-from autotrainer.inference.analysis.prepare_jetson_data import DEFAULT_CAM_OFFSET_FILE_NAME
+from autotrainer.inference.analysis.prepare_jetson_data import DEFAULT_CAM_OFFSET_FILE_NAME, make_cam_offsets_dict
 
 from autotrainer.core.capture import CaptureProcessStatus
 
@@ -260,6 +260,10 @@ def api_training_mode_to_training_mode(mode: ApiTrainingMode) -> Optional[Traini
 
 
 _CALIBRATION_STATUSES = frozenset({AppModelStatus.CALIBRATION_3D, AppModelStatus.CALIBRATION_DCS})
+# refused until the diamond-triangle calibration wrote the camera offsets: without them only ACQUIRING is allowed,
+# to run that calibration.
+_REQUIRE_CAM_OFFSETS = frozenset({AppModelStatus.ANIMAL_IN_DEVICE, AppModelStatus.ANIMAL_IN_TRAINING})
+
 # the states in which the main window disables its training-mode selector
 _TRAINING_MODE_LOCKED_STATUSES = frozenset({AppModelStatus.ANIMAL_IN_TRAINING, *_CALIBRATION_STATUSES})
 
@@ -594,6 +598,7 @@ class AppModel(ObservableObject):
             inference = inference_model
         self._inference: Union[InferenceProtocol, InferenceModel] = inference
         self._pose_algorithm: Optional[PoseAlgorithm] = None
+        self._cam_offsets_missing = False
 
         #
 
@@ -806,6 +811,17 @@ class AppModel(ObservableObject):
         self.property_changed(self.Props.HW_CONFIG_RELOAD_IN_PROGRESS, False, True)
         self._refresh_can_reload_hw_config()
 
+    @property
+    def cam_offsets_missing(self) -> bool:
+        """True if the 3d calibration in use has no camera offsets yet: diamond-triangle calibration to be run"""
+        return self._cam_offsets_missing
+
+    def _check_cam_offsets(self, target: AppModelStatus):
+        if self._cam_offsets_missing and target in _REQUIRE_CAM_OFFSETS:
+            raise InvalidTargetAppModelStatus(
+                f"Cannot change to {target.name} without {DEFAULT_CAM_OFFSET_FILE_NAME}, "
+                f"run the coordinate system calibration first (in Running mode)")
+
     def check_target_status_valid(self, target: AppModelStatus):
         current_status = self._status
         if target != current_status:
@@ -815,6 +831,7 @@ class AppModel(ObservableObject):
             if self._hw_config_reload_in_progress and target in _BLOCKED_DURING_HW_CONFIG_RELOAD:
                 raise InvalidTargetAppModelStatus(
                     f"New status {target} refused while the motor/move config reload is in progress")
+        self._check_cam_offsets(target)
         if target == AppModelStatus.ANIMAL_IN_TRAINING:
             dcs_cfg = self._behavior.algorithm.diamond_triangle_config
             valid_dcs = dcs_cfg is not None and dcs_cfg.fully_valid
@@ -884,6 +901,7 @@ class AppModel(ObservableObject):
         ).expanduser()
         self._calib_dir = calib_src_dir
         logger.info("loading calib from %s", calib_src_dir)
+        self._cam_offsets_missing = False
         if calib_src_dir.exists():
             stereo_params = load_calib_stereo_params(
                 calib_src_dir.joinpath('camera_matrix', 'stereo_params.pickle')
@@ -894,8 +912,18 @@ class AppModel(ObservableObject):
             square_size, _, _, _ = calibration_FLIR.get_calibration_info(calib_src_dir.as_posix())
             cam_names = calibration_FLIR.get_video_list(calib_src_dir.as_posix())
             path_offsets = calib_src_dir.joinpath(DEFAULT_CAM_OFFSET_FILE_NAME)
-            with open(path_offsets, "rb") as fh:
-                cam_offsets = pickle.load(fh)
+            if path_offsets.exists():
+                with open(path_offsets, "rb") as fh:
+                    cam_offsets = pickle.load(fh)
+            else:
+                # first ever 3d-calib: only the diamond-triangle calib writes this file, so use the same
+                # camera angles it will write (not the calib_metadata ones, which are of opposite azimuth sign).
+                # x/y/z offsets cancel in the measured diamond-triangle offset.
+                cam_offsets = make_cam_offsets_dict()
+                cam_offsets.update(x_off=0., y_off=0., z_off=0.)
+                self._cam_offsets_missing = True
+                logger.warning("%s not found, using default camera offsets until diamond-triangle calibration: %s",
+                               path_offsets.as_posix(), cam_offsets)
         else:
             stereo_params = None
             calib_metadata = None
@@ -1782,6 +1810,11 @@ class AppModel(ObservableObject):
             if len(cur_errors) > 0:
                 self.on_error("Refusing start-acquisition, configuration error(s)",
                               f"Errors:\n{pprint.pformat(cur_errors)}")
+                return False
+            try:
+                self._check_cam_offsets(target_status)
+            except InvalidTargetAppModelStatus as err:
+                self.on_error("Refusing start-acquisition", str(err))
                 return False
             if self._acquisition_starting:
                 logger.warning("Acquisition already starting")
@@ -2712,11 +2745,25 @@ class AppModel(ObservableObject):
             self._update_status_text_overlay()
 
     def _on_trial_starting_before_record_start(self):
+        self.drain_record_stop_sema()
+
+    def drain_record_stop_sema(self) -> int:
         drained = 0
         while self._record_stop_sema.acquire(block=False):
             drained += 1
         if drained:
             logger.verbose("drained record_stop_sema by %s", drained)
+        return drained
+
+    def wait_record_stop_sema(self, count: int, timeout: float) -> bool:
+        """Wait the record_stop_sema is released `count` times,
+        i.e. each of the `count` cameras video record thread wrote all its frames and closed its video file"""
+        p_end = get_perf_now() + timeout
+        for idx in range(count):
+            if not self._record_stop_sema.acquire(timeout=max(0., p_end - get_perf_now())):
+                logger.warning("timeout waiting record_stop_sema: got %s/%s after %.1fs", idx, count, timeout)
+                return False
+        return True
 
     def _on_trial_capture_ended(self, reason: RecordingEndingReason):
         project = self._project_info
