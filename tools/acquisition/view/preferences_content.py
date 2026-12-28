@@ -1112,6 +1112,26 @@ class PreferencesContent(QWidget):
         left_grid_layout.addWidget(QLabel("Current count:"), cur_row, cur_col)
         label = QLabel(f"{autoclamp_evasion_det.pellets_consumed}")
         left_grid_layout.addWidget(label, cur_row, cur_col + 1)
+        cur_row += 1
+
+        self_disengage_det = analysis.autoclamp_self_disengage_detector
+        left_grid_layout.addWidget(QLabel("<b>AutoClamp Self-Disengage:</b>"), cur_row, cur_col)
+        cur_row += 1
+        left_grid_layout.addWidget(QLabel("Self-Disengage Trigger:"), cur_row, cur_col)
+        spinbox = QSpinBox()
+        spinbox.setMinimum(1)
+        spinbox.setMaximum(1000)
+        spinbox.setValue(self_disengage_det.config.self_disengage_trigger)
+        def on_autoclamp_self_disengage_trigger_changed(value: int):
+            det = analysis.autoclamp_self_disengage_detector
+            det.config.self_disengage_trigger = value
+            self._update_det_config(det)
+        spinbox.valueChanged.connect(on_autoclamp_self_disengage_trigger_changed)
+        left_grid_layout.addWidget(spinbox, cur_row, cur_col + 1)
+        cur_row += 1
+        left_grid_layout.addWidget(QLabel("Current count:"), cur_row, cur_col)
+        label = QLabel(f"{self_disengage_det.self_disengage_count}")
+        left_grid_layout.addWidget(label, cur_row, cur_col + 1)
 
         # right side
         right_layout = QFormLayout()

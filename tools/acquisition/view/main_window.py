@@ -43,7 +43,6 @@ from autotrainer.api.event import ReasonContext, build_event
 
 from autotrainer.core import EventManager, Offset3DTuple, AnimalSubject, SystemConfiguration, CameraConfiguration, \
     calculate_std_dev_manual, ProjectInfo, get_perf_now
-from autotrainer.core.analysis.autoclamp_evasion_detector import AutoClampEvasionDetector
 from autotrainer.core.analysis.watchdog_monitor import WatchdogItems
 from autotrainer.core.animal.animal_subject import AnimalPelletCounts
 from autotrainer.core.capture import CaptureProcessStatus
@@ -205,6 +204,7 @@ class MainWindow(QMainWindow):
         analysis.emergency_alarm_monitor.property_changed += self._on_alarm_monitor_property_changed
         analysis.system_maintenance_alarm.property_changed += self._on_system_maintenance_prop_changed
         analysis.autoclamp_evasion_detector.property_changed += self._on_autoclamp_evasion_property_changed
+        analysis.autoclamp_self_disengage_detector.property_changed += self._on_autoclamp_evasion_property_changed
 
         self.running_status_changed.connect(self._set_start_or_stop)
         #
@@ -213,7 +213,7 @@ class MainWindow(QMainWindow):
         # then after everything:
         self._set_reset_vat_text()
         self._set_reset_cage_clean_text()
-        self._set_autoclamp_evasion(analysis.autoclamp_evasion_detector)
+        self._set_autoclamp_evasion()
 
         watchdog_timer = self._main_ui_watchdog_timer = QTimer(self)
         watchdog_timer.timeout.connect(app_model.refresh_main_watchdog)
@@ -437,7 +437,9 @@ class MainWindow(QMainWindow):
         self._set_reset_cage_clean_text()
 
     def on_reset_autoclamp_evasion(self):
-        self._app_model.analysis.autoclamp_evasion_detector.pellets_consumed = 0
+        analysis = self._app_model.analysis
+        analysis.autoclamp_evasion_detector.pellets_consumed = 0
+        analysis.autoclamp_self_disengage_detector.self_disengage_count = 0
 
     def _check_target_next_or_previous_plan_phase(
         self,
@@ -1005,11 +1007,21 @@ class MainWindow(QMainWindow):
         txt = f"Mark the cage as cleaned.\n{msg}"
         self._reset_cage_clean_action.setToolTip(txt)
 
-    def _set_autoclamp_evasion(self, det: AutoClampEvasionDetector):
-        det = self._app_model.analysis.autoclamp_evasion_detector
+    def _set_autoclamp_evasion(self):
+        analysis = self._app_model.analysis
+        pellet_det = analysis.autoclamp_evasion_detector
+        disengage_det = analysis.autoclamp_self_disengage_detector
         action = self._reset_autoclamp_evasion_action
-        action.setVisible(det.is_engaged or os.getenv("AUTOTRAINER_SHOW_AUTOCLAMP_EVASION") == "1")
-        action.setToolTip(f"Reset AutoClamp Evasion\n{det.pellets_consumed} out of {det.config.pellets_consumed_trigger}")
+        action.setVisible(
+            pellet_det.is_engaged
+            or disengage_det.is_engaged
+            or os.getenv("AUTOTRAINER_SHOW_AUTOCLAMP_EVASION") == "1"
+        )
+        action.setToolTip(
+            "Reset AutoClamp Evasion\n"
+            f"Pellets consumed: {pellet_det.pellets_consumed} out of {pellet_det.config.pellets_consumed_trigger}\n"
+            f"Self-disengage: {disengage_det.self_disengage_count} out of {disengage_det.config.self_disengage_trigger}"
+        )
 
     def _create_actions(self):
         action = self.edit_camera_settings_action = QAction(QIcon(qta.icon("fa5s.edit")), "Edit Camera Settings", self)
@@ -1973,9 +1985,7 @@ class MainWindow(QMainWindow):
 
     @invoke_method
     def _on_autoclamp_evasion_property_changed(self, name: str, value, _):
-        det = self._app_model.analysis.autoclamp_evasion_detector
-        # if name in (det.IS_ENGAGED, det.CONFIG, det.PELLETS_CONSUMED):
-        self._set_autoclamp_evasion(det)
+        self._set_autoclamp_evasion()
 
     def _get_training_plan_combo_index(self, plan_id: Optional[str]) -> int:
         dct = self._training_plan_index_by_plan_id
