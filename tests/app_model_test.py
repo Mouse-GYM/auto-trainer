@@ -6,6 +6,7 @@ from unittest import mock
 
 
 import pytest
+from autotrainer.core.animal import animal_subject
 from autotrainer.core.animal.animal_subject import AnimalPelletCounts
 from autotrainer.training import TrainingPlan, PlanInfo, LoadProgressResult
 
@@ -587,6 +588,45 @@ class TestSelfDisengageCount(MockSystemMachine):
         self.detector.self_disengage_count = 1
         assert animal.autoclamp_self_disengage_count == 1
         assert save.call_args_list == [mock.call(animal, sender="autoclamp_self_disengage_count")]
+
+    def test_overlapping_saves_keep_the_count(self, app_model, animals_dir, monkeypatch):
+        # a switch break-free is saved on the measurement thread while a pellet save runs on the behavior thread
+        animal = AnimalSubject(name="Animal1")
+        app_model.set_selected_animal(animal)
+        paused = threading.Event()
+        release = threading.Event()
+        real_temp_file = animal_subject.NamedTemporaryFile
+
+        def held_temp_file(*args, **kwargs):
+            # to_file opens the temporary file after it has copied the fields
+            if threading.current_thread() is pellet_thread:
+                paused.set()
+                release.wait(5)
+            return real_temp_file(*args, **kwargs)
+
+        monkeypatch.setattr(animal_subject, "NamedTemporaryFile", held_temp_file)
+
+        def save_pellet():
+            animal.pellet_counts_total.presented += 1
+            app_model.save_animal_metadata(animal, sender="on_pellet_sent")
+
+        def count_break_free():
+            self.detector.self_disengage_count = 1
+
+        pellet_thread = threading.Thread(target=save_pellet)
+        pellet_thread.start()
+        assert paused.wait(5)
+        count_thread = threading.Thread(target=count_break_free)
+        count_thread.start()
+        # without serialized saves the count save completes here, and the paused save then overwrites it
+        count_thread.join(0.5)
+        release.set()
+        pellet_thread.join(5)
+        count_thread.join(5)
+        assert not pellet_thread.is_alive() and not count_thread.is_alive()
+        saved = AnimalSubject.from_file(animals_dir / "Animal1.json")
+        assert saved.autoclamp_self_disengage_count == 1
+        assert saved.pellet_counts_total.presented == 1
 
     def test_failed_save_does_not_prevent_alarm_nor_exit(self, app_model, monkeypatch, caplog):
         animal = AnimalSubject(name="Animal1")

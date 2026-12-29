@@ -241,7 +241,7 @@ class AnalysisContent(ContentWidget):
             else:
                 plot.replace_cache([])
         self._load_cell_monitor_engaged.setState(self._analysis.load_cell_monitor.is_engaged)
-        self._headbar_switch_engaged.setState(self._analysis.is_headbar_switch_engaged)
+        self._headbar_switch_engaged.setState(self._analysis.headbar_switch_monitor.is_engaged)
         self._headbar_pressure_monitor_engaged.setState(self._analysis.headbar_pressure_monitor.is_engaged)
 
     def _on_graph_combox_changed(self, idx: int):
