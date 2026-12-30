@@ -206,7 +206,9 @@ class VideoRecord(Thread):
 
                         if vid_writer is not None:
                             if len(numpy.shape(frame)) < 3 or numpy.shape(frame)[2] == 1:
-                                vid_writer.write(numpy.tile(frame[:, :, numpy.newaxis], (1, 1, 3)))
+                                # NB: cvtColor is ~200x faster than numpy.tile for same result,
+                                # numpy.tile limited writing to ~21 fps at 1440x1080 (3d-calib) on AGX.
+                                vid_writer.write(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR))
                             else:
                                 vid_writer.write(frame)
                             tot_written += 1
