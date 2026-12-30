@@ -10,15 +10,21 @@ from unittest import mock
 
 import pytest
 
+from autotrainer.api import ApiEventKind
 from autotrainer.core.capture import CaptureProcessStatus
 from top_fixtures import MockSystemMachine, FifoExitStack
 
 from autotrainer.behavior import IntertrialState
-from autotrainer.core.interfaces import CaptureAnalysisResult
+from autotrainer.core.interfaces import CaptureAnalysisResult, RecordingEndingReason
 from autotrainer.behavior import SystemState, SystemMachine
 from autotrainer.behavior.pellet import PelletState
 from autotrainer.behavior.pellet.pellet_machine import PelletMachine
 from autotrainer.inference.analysis import IntertrialResponse
+
+
+@pytest.fixture(autouse=True)
+def _use_mock_event_manager(mock_event_manager):
+    pass
 
 
 class _AutoClampTestCase(MockSystemMachine):
@@ -340,3 +346,193 @@ class TestEnabled(_AutoClampTestCase):
         assert algo.is_in_trial_capture
         assert machine.auto_clamp_in_progress
         # both trial capture started and auto-clamp engaged
+
+
+class TestSelfDisengage(MockSystemMachine):
+
+    @pytest.fixture(autouse=True)
+    def _init_autoclamp(self, machine):
+        algo = machine.algorithm
+        algo.head_fixation_enabled = True
+        algo.head_clamp_config.prerelease_duration = 0
+        algo.auto_clamp_release_tone_delay = 0
+
+    @property
+    def detector(self):
+        return self.sensor_analysis.autoclamp_self_disengage_detector
+
+    @property
+    def load_cell(self):
+        return self.sensor_analysis.load_cell_monitor
+
+    @property
+    def headbar_pressure(self):
+        return self.sensor_analysis.headbar_pressure_monitor
+
+    def start_trial(self):
+        self.mock_pose_response(pellet_seen=True)
+        self.start_trial_in_tunnel(set_recording_status=True)
+
+    def engage_clamp(self):
+        self.start_trial()
+        self.headbar_pressure.is_engaged = True
+        self.mock_pellet_ack(until_none=True)
+        assert self.system_machine.auto_clamp_in_progress
+
+    def reengage_clamp(self):
+        self.headbar_pressure.is_engaged = False
+        self.headbar_pressure.is_engaged = True
+        assert self.system_machine.auto_clamp_in_progress
+
+    def drop_weight_until(self, condition):
+        for _ in range(100):
+            if condition():
+                return
+            self.increment_perf_now(0.25)
+            self.load_cell.update(self.load_cell.config.weight_inactive_threshold - 1, time.time(),
+                                  int(self.get_current_perf_now() * 1e9))
+        pytest.fail("condition never reached")
+
+    def start_leaving(self):
+        """The weight dropped, but the load cell still holds its engaged state."""
+        self.drop_weight_until(lambda: self.load_cell._p_start_inactive is not None)
+        assert self.load_cell.is_engaged
+
+    def finish_leaving(self):
+        self.drop_weight_until(lambda: not self.load_cell.is_engaged)
+
+    def test_exit_while_clamped(self, machine):
+        alarm = self.sensor_analysis.animal_evasion_alarm
+        alarm.default_timer_delay = None
+        alarm.start()
+        self.engage_clamp()
+        assert not self.detector.is_engaged
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 1
+        assert self.detector.is_engaged
+        assert alarm.is_engaged
+        assert not machine.auto_clamp_in_progress
+
+    def test_clamp_never_engaged(self, machine):
+        self.start_trial()
+        assert not machine.auto_clamp_in_progress
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_head_fixation_disabled(self, machine):
+        machine.algorithm.head_fixation_enabled = False
+        self.start_trial()
+        self.headbar_pressure.is_engaged = True
+        self.mock_pellet_ack(until_none=True)
+        assert not machine.auto_clamp_in_progress
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_after_release(self, machine):
+        alarm = self.sensor_analysis.animal_evasion_alarm
+        alarm.default_timer_delay = None
+        alarm.start()
+        self.engage_clamp()
+        self.increment_perf_now(1)
+        machine._disengage_auto_clamp()
+        assert not machine.auto_clamp_in_progress
+        self.increment_perf_now(1)
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+        assert not alarm.is_engaged
+
+    def test_exit_during_release_tone(self, machine):
+        machine.algorithm.auto_clamp_release_tone_delay = 1
+        self.engage_clamp()
+        self.increment_perf_now(1)
+        with self.patch_timer("autotrainer.behavior.system_machine._auto_clamp_release_timer"):
+            machine._disengage_auto_clamp()
+            assert machine.auto_clamp_in_progress
+            assert machine.auto_clamp_disengage_in_progress
+            self.increment_perf_now(0.5)
+            self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_during_reduced_intensity(self, machine):
+        machine.algorithm.head_clamp_config.prerelease_duration = 5
+        self.engage_clamp()
+        self.increment_perf_now(1)
+        with self.patch_timer("autotrainer.behavior.system_machine._auto_clamp_release_timer"):
+            machine._disengage_auto_clamp()
+            assert machine.auto_clamp_in_progress
+            assert machine.auto_clamp_disengage_in_progress
+            self.increment_perf_now(0.5)
+            self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_after_head_fixation_turned_off(self, machine):
+        self.engage_clamp()
+        self.increment_perf_now(1)
+        machine.algorithm.head_fixation_enabled = False
+        self.increment_perf_now(1)
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_after_engagement_forgotten(self, machine):
+        self.engage_clamp()
+        machine.forget_auto_clamp_engagement()
+        assert machine.auto_clamp_in_progress
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_during_intertrial(self, machine):
+        algo = machine.algorithm
+        algo.intertrial_enabled = True
+        self.engage_clamp()
+        algo.update_mouse_seen(True)
+        with self.mock_analysis():
+            algo.end_capture_trial(reason=RecordingEndingReason.PELLET_LOADING)
+            assert machine.state == SystemState.intertrial
+            assert machine.auto_clamp_in_progress
+            self.exit_tunnel()
+            assert self.detector.self_disengage_count == 1
+        assert self.detector.self_disengage_count == 1
+
+    def test_release_inside_hold_period(self, machine):
+        self.engage_clamp()
+        self.start_leaving()
+        machine._disengage_auto_clamp()
+        assert not machine.auto_clamp_in_progress
+        self.finish_leaving()
+        assert self.detector.self_disengage_count == 1
+
+    def test_reengagement_inside_hold_period(self, machine):
+        machine.algorithm.head_clamp_config.before_reengage_delay = 0
+        self.engage_clamp()
+        self.start_leaving()
+        machine._disengage_auto_clamp()
+        self.increment_perf_now(0.25)
+        self.reengage_clamp()
+        self.finish_leaving()
+        assert self.detector.self_disengage_count == 1
+
+    def test_left_between_release_and_reengagement(self, machine):
+        machine.algorithm.head_clamp_config.before_reengage_delay = 0
+        self.engage_clamp()
+        self.increment_perf_now(1)
+        machine._disengage_auto_clamp()
+        self.start_leaving()
+        self.increment_perf_now(0.25)
+        self.reengage_clamp()
+        self.finish_leaving()
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_reported_when_state_is_already_cage(self, machine):
+        self.engage_clamp()
+        machine.state = SystemState.cage
+        self.load_cell.is_engaged = False
+        assert self.detector.self_disengage_count == 1
+
+    def test_failure_does_not_prevent_exit(self, machine, monkeypatch, caplog):
+        self.engage_clamp()
+        monkeypatch.setattr(self.detector, "on_tunnel_exit", mock.MagicMock(side_effect=RuntimeError("faked")))
+        self.exit_tunnel()
+        assert "failed reporting tunnel exit to the self-disengage detector: faked" in caplog.text
+        assert not machine.auto_clamp_in_progress
+        assert machine.state == SystemState.cage
+        assert self.has_api_event(ApiEventKind.tunnelExit)

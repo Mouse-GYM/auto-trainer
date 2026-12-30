@@ -672,6 +672,13 @@ class SystemMachine(StateMachine):
                 # if animal reenter the tunnel, then a new session_id is set.
                 self._consider_enter_tunnel(reason="load_cell_engaged_when_in_cage")
             else:
+                # before the exit is processed below, since that disengages the clamp
+                try:
+                    self._analysis.autoclamp_self_disengage_detector.on_tunnel_exit(
+                        self._analysis.load_cell_monitor.context.last_disengaged_perf_c)
+                except Exception as err:
+                    # listeners run inline: none of them may prevent the clamp release below
+                    logger.exception("failed reporting tunnel exit to the self-disengage detector: %s", err)
                 if self._inference.status == InferenceStatus.live:
                     self._analysis.global_animal_presence_alarm.start()
                 inter_state = self.intertrial.state
@@ -971,6 +978,12 @@ class SystemMachine(StateMachine):
         self._algorithm.autoclamp_in_progress = prog
         det = self._analysis.autoclamp_evasion_detector
         det.autoclamp_in_progress = prog
+        if prog:
+            self._analysis.autoclamp_self_disengage_detector.on_clamp_engaged(get_perf_now())
+
+    @BehaviorAlgorithm.relay_func(wait=False)
+    def forget_auto_clamp_engagement(self):
+        self._analysis.autoclamp_self_disengage_detector.forget_clamp_engagements()
 
     @BehaviorAlgorithm.relay_func(wait=False)
     def execute_disengage_auto_clamp_if_in_progress(self):
@@ -981,6 +994,7 @@ class SystemMachine(StateMachine):
         baseline_intensity = self._algorithm.baseline_intensity
         logger.info("Disengaging auto-clamp to intensity %s", baseline_intensity)
         self._last_disengage_autoclamp_perf_c = get_perf_now()
+        self._analysis.autoclamp_self_disengage_detector.on_clamp_release_started(self._last_disengage_autoclamp_perf_c)
         self._update_magnet_position(baseline_intensity)
         self._event_manager.post_event(
             build_event(ApiEventKind.autoClampDisengaged, IntensityContext(intensity=baseline_intensity)))
@@ -1018,6 +1032,7 @@ class SystemMachine(StateMachine):
             logger.debug("skipping new disengage while disengage already in progress")
             return
         self._auto_clamp_disengage_in_progress = True
+        self._analysis.autoclamp_self_disengage_detector.on_clamp_release_started(get_perf_now())
         logger.info("auto-clamp: starting disengage procedure..")
         self._timer_auto_clamp_evaluate.cancel()  # no sure about this one
         self._timer_auto_clamp_disengage.cancel()

@@ -669,6 +669,8 @@ class AppModel(ObservableObject):
         analysis.system_maintenance_alarm.property_changed += self._on_system_maint_prop_changed
         analysis.watchdog_monitor.property_changed += self._on_watchdog_property_changed
         analysis.autoclamp_evasion_detector.property_changed += self._on_autoclamp_evasion_property_changed
+        analysis.autoclamp_self_disengage_detector.property_changed += (
+            self._on_autoclamp_self_disengage_property_changed)
 
         self._timer_one_minute_repeat = no_op_timer
 
@@ -1304,6 +1306,10 @@ class AppModel(ObservableObject):
         analysis.autoclamp_evasion_detector.pellets_consumed = (
             0 if animal is None
             else animal.autoclamp_evasion_pellets_consumed
+        )
+        analysis.autoclamp_self_disengage_detector.self_disengage_count = (
+            0 if animal is None
+            else animal.autoclamp_self_disengage_count
         )
         return True
 
@@ -2085,6 +2091,8 @@ class AppModel(ObservableObject):
             self._stop_requested.clear()
             analysis = self._analysis
             analysis.project_info = None
+            # the clamp can still be engaged here: taking the animal out after a stop is not a break-free
+            self._behavior.system_machine.forget_auto_clamp_engagement()
             self.status = AppModelStatus.IDLE
             if before_status is AppModelStatus.IDLE:
                 # force:
@@ -2707,6 +2715,18 @@ class AppModel(ObservableObject):
                 animal.autoclamp_evasion_pellets_consumed = value
                 self.save_animal_metadata(animal, sender="autoclamp_evasion_pellets_consumed")
 
+    def _on_autoclamp_self_disengage_property_changed(self, name, value, _):
+        det = self._analysis.autoclamp_self_disengage_detector
+        animal = self._selected_animal
+        if name == det.SELF_DISENGAGE_COUNT:
+            if animal is not None and value != animal.autoclamp_self_disengage_count:
+                animal.autoclamp_self_disengage_count = value
+                try:
+                    self.save_animal_metadata(animal, sender="autoclamp_self_disengage_count")
+                except Exception as err:
+                    # the detector only checks its state after this returns: raising would keep the alarm from engaging
+                    logger.exception("failed saving self-disengage count of %s: %s", animal, err)
+
     def _on_intertrial_property_changed(self, name, value, _):
         if name == IntertrialMachine.Properties.STATE_PROPERTY:
             self._update_status_text_overlay()
@@ -2759,7 +2779,8 @@ class AppModel(ObservableObject):
             det = self._behavior.analysis.autoclamp_evasion_detector
             if value and not old_value:
                 det.pellets_consumed = 0
-                # we monitor the detector pellets_consumed property,
+                self._behavior.analysis.autoclamp_self_disengage_detector.self_disengage_count = 0
+                # we monitor the count property of both detectors,
                 # and update it in selected animal.
             det.autoclamp_enabled = value
 

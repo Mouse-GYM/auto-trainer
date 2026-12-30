@@ -199,6 +199,7 @@ class BehaviorModel(ObservableObject, ProjectDependentProtocol):
         analysis.auto_tunnel_sweep_monitor.config = config.auto_tunnel_sweep
         analysis.auto_tunnel_sweep_monitor.animal_sleep_window = config.animal_sleep_window
         analysis.autoclamp_evasion_detector.config = config.autoclamp_evasion_detector
+        analysis.autoclamp_self_disengage_detector.config = config.autoclamp_self_disengage_detector
         #
         alarm_cfg = config.emergency_alarm
         analysis.emergency_alarm_monitor.config = alarm_cfg
@@ -258,6 +259,7 @@ class BehaviorModel(ObservableObject, ProjectDependentProtocol):
         top_cam = algo.top_camera_presence_detection
         config.topcam_presence_detection = None if top_cam is None else top_cam.to_config()
         config.autoclamp_evasion_detector = analysis.autoclamp_evasion_detector.config
+        config.autoclamp_self_disengage_detector = analysis.autoclamp_self_disengage_detector.config
 
         config = dataclasses.replace(algo.active_config, **assigned)
         orig_fields = {f.name for f in dataclasses.fields(config)}

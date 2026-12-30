@@ -10,6 +10,7 @@ from autotrainer.api import ApiEventKind, ApiEmergencyStopReason, ApiEmergencyRe
 
 from autotrainer.behavior.pellet import PelletState
 from autotrainer.core import PersistenceConfiguration
+from autotrainer.core.configuration.autoclamp_evasion_config import AutoClampSelfDisengageDetectorConfig
 from tools.acquisition.model.app_model import AppModel
 
 from tools.acquisition.model.app_model_status import AppModelStatus
@@ -60,6 +61,18 @@ def test_save_config_include_sensor_analysis_monitors_and_detectors(app_model):
     val = analysis.audio_thrashing_monitor.config.threshold_percent
     new = analysis.audio_thrashing_monitor.config.threshold_percent = val + 5
     assert save().audio.threshold_percent == new
+    #
+    val = analysis.autoclamp_self_disengage_detector.config.self_disengage_trigger
+    new = analysis.autoclamp_self_disengage_detector.config.self_disengage_trigger = val + 2
+    assert save().autoclamp_self_disengage_detector.self_disengage_trigger == new
+
+
+def test_load_config_applies_self_disengage_trigger(app_model):
+    behavior_model = app_model.behavior
+    config = behavior_model.save_configuration()
+    config.autoclamp_self_disengage_detector = AutoClampSelfDisengageDetectorConfig(self_disengage_trigger=4)
+    behavior_model.load_configuration(config)
+    assert behavior_model.analysis.autoclamp_self_disengage_detector.config.self_disengage_trigger == 4
 
 
 class TestEmergency(MockSystemMachine):
@@ -112,6 +125,21 @@ class TestEmergency(MockSystemMachine):
             PelletState.retract,
         ]
         # assert pellet_m.send_pellet.call_args_list == [mock.call()]  # is now handled by pellet_machine
+
+    def test_exit_after_emergency_stop_is_not_a_self_disengage(self, app_model):
+        algo = app_model.behavior.algorithm
+        algo.head_fixation_enabled = True
+        self.mock_pose_response(pellet_seen=True)
+        self.start_trial_in_tunnel(set_recording_status=True)
+        self.sensor_analysis.headbar_pressure_monitor.is_engaged = True
+        self.mock_pellet_ack(until_none=True)
+        assert self.system_machine.auto_clamp_in_progress
+        self.increment_perf_now(1)
+        app_model.behavior.emergency_stop(source="testing")
+        assert not self.system_machine.auto_clamp_in_progress
+        self.increment_perf_now(1)
+        self.sensor_analysis.load_cell_monitor.is_engaged = False
+        assert self.sensor_analysis.autoclamp_self_disengage_detector.self_disengage_count == 0
 
     def test_engage_many_times_keeps_last_reason(self, app_model):
         algo = app_model.behavior.algorithm

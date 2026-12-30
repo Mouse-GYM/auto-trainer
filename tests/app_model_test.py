@@ -17,9 +17,15 @@ from autotrainer.device.device_interface import Acknowledge
 from tools.acquisition.model.app_model import app_status_to_api_app_mode, app_status_to_behavior_algo_status, AppModel
 from tools.acquisition.model.app_model_status import AppModelStatus
 
-from autotrainer.api import ApiApplicationMode, ApiSystemStatus
+from autotrainer.api import ApiApplicationMode, ApiEventKind, ApiSystemStatus
 
 from tools.acquisition.model.behavior_model import EmergencyControlSource
+from top_fixtures import MockSystemMachine
+
+
+@pytest.fixture(autouse=True)
+def _use_mock_event_manager(mock_event_manager):
+    pass
 
 
 BEHAVIOR_SETTING_SOURCES = [
@@ -543,3 +549,75 @@ class TestSelectedModeAnimalPlan:
         assert method(plan1, callback=cb, background=True) is None
         assert done.wait(5)
         assert cb_res == (True, None)
+
+
+class TestSelfDisengageCount(MockSystemMachine):
+
+    @pytest.fixture(autouse=True)
+    def _pre_init(self, app_model):
+        algo = app_model.behavior.algorithm
+        algo.head_fixation_enabled = True
+        algo.head_clamp_config.prerelease_duration = 0
+        algo.auto_clamp_release_tone_delay = 0
+
+    @property
+    def detector(self):
+        return self.sensor_analysis.autoclamp_self_disengage_detector
+
+    def engage_clamp(self):
+        self.mock_pose_response(pellet_seen=True)
+        self.start_trial_in_tunnel(set_recording_status=True)
+        self.sensor_analysis.headbar_pressure_monitor.is_engaged = True
+        self.mock_pellet_ack(until_none=True)
+        assert self.system_machine.auto_clamp_in_progress
+
+    def test_selected_animal_restores_count(self, app_model):
+        animal = AnimalSubject(name="Animal1", autoclamp_self_disengage_count=2)
+        app_model.set_selected_animal(animal)
+        assert self.detector.self_disengage_count == 2
+        app_model.set_selected_animal(None)
+        assert self.detector.self_disengage_count == 0
+        assert animal.autoclamp_self_disengage_count == 2
+
+    def test_count_is_saved_on_selected_animal(self, app_model, monkeypatch):
+        animal = AnimalSubject(name="Animal1")
+        app_model.set_selected_animal(animal)
+        save = mock.MagicMock()
+        monkeypatch.setattr(app_model, "save_animal_metadata", save)
+        self.detector.self_disengage_count = 1
+        assert animal.autoclamp_self_disengage_count == 1
+        assert save.call_args_list == [mock.call(animal, sender="autoclamp_self_disengage_count")]
+
+    def test_failed_save_does_not_prevent_alarm_nor_exit(self, app_model, monkeypatch, caplog):
+        animal = AnimalSubject(name="Animal1")
+        app_model.set_selected_animal(animal)
+        self.engage_clamp()
+
+        def fail_count_save(*_, sender="na", **__):
+            if sender == "autoclamp_self_disengage_count":
+                raise OSError("faked disk full")
+
+        monkeypatch.setattr(app_model, "save_animal_metadata", fail_count_save)
+        self.exit_tunnel()
+        assert "failed saving self-disengage count" in caplog.text
+        assert "faked disk full" in caplog.text
+        assert animal.autoclamp_self_disengage_count == 1
+        assert self.detector.is_engaged
+        assert not self.system_machine.auto_clamp_in_progress
+        assert self.has_api_event(ApiEventKind.tunnelExit)
+
+    def test_head_fixation_turned_on_resets_count(self, app_model):
+        algo = app_model.behavior.algorithm
+        self.detector.self_disengage_count = 1
+        algo.head_fixation_enabled = False
+        assert self.detector.self_disengage_count == 1
+        algo.head_fixation_enabled = True
+        assert self.detector.self_disengage_count == 0
+
+    def test_exit_after_capture_stop_is_not_counted(self, app_model):
+        self.engage_clamp()
+        app_model.capture_stop(force=True)
+        assert app_model.status is AppModelStatus.IDLE
+        self.increment_perf_now(1)
+        self.sensor_analysis.load_cell_monitor.is_engaged = False
+        assert self.detector.self_disengage_count == 0
