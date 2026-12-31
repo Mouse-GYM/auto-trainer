@@ -217,8 +217,8 @@ class EmulationInterface(DeviceInterface):
                 ServoStatus(Target.PELLET_DEVICE, Motor.TUNNEL_FAN_SERVO, self._positions[
                     Motor.TUNNEL_FAN_SERVO]))
 
-            messages.append(
-                MagnetDigitalInputs(continuity_0=random() < 0.1, continuity_1=random() < 0.1))
+            # a random headbar switch would qualify emulated clamp engagements, then count break-frees on them
+            messages.append(MagnetDigitalInputs(continuity_0=False, continuity_1=random() < 0.1))
             messages.append(PelletDigitalInputs(
                 target=Target.PELLET_DEVICE, stimulus_1=True, stimulus_2=False, stimulus_3=True, stimulus_4=False))
             messages.append(DoorData())

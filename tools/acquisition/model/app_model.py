@@ -628,6 +628,7 @@ class AppModel(ObservableObject):
         self._worker_thread_queue = Queue(maxsize=2)  # we are refusing to submit while a work is in progress,
         # so 2 max items should always be good enough.
         self._worker_lock = threading.RLock()
+        self._animal_save_lock = threading.RLock()
         self._worker_submit_lock = threading.Lock()
         self._worker_submit_in_progress = False
         thread = threading.Thread(
@@ -2943,18 +2944,21 @@ class AppModel(ObservableObject):
 
     def save_animal_metadata(self, animal: AnimalSubject,
                              *, backup_previous: bool = False, sender: str = "na"):
-        prev_animals = self._animals  # in case _animals content is copied, we reset it to current animal
-        for idx, prev_animal in enumerate(prev_animals):
-            if prev_animal.id == animal.id:
-                prev_animals[idx] = animal
-                break
-        animal.check_today_date()  # in case of
-        dst = Path(self._preferences.animal_location).joinpath(f"{animal.name}.json")
-        logger.notice("Saving %s to %s ; sender=%s", animal, dst, sender)
-        if backup_previous and dst.exists():
-            now = datetime.now()
-            dst.with_suffix(f'.{now.strftime(DATE_TIME_FORMAT)}.json.bak').write_bytes(dst.read_bytes())
-        animal.to_file(dst)
+        # Saves come from several threads, and to_file copies the fields before it replaces the file, so an
+        # unserialized save could write older values over newer ones.
+        with self._animal_save_lock:
+            prev_animals = self._animals  # in case _animals content is copied, we reset it to current animal
+            for idx, prev_animal in enumerate(prev_animals):
+                if prev_animal.id == animal.id:
+                    prev_animals[idx] = animal
+                    break
+            animal.check_today_date()  # in case of
+            dst = Path(self._preferences.animal_location).joinpath(f"{animal.name}.json")
+            logger.notice("Saving %s to %s ; sender=%s", animal, dst, sender)
+            if backup_previous and dst.exists():
+                now = datetime.now()
+                dst.with_suffix(f'.{now.strftime(DATE_TIME_FORMAT)}.json.bak').write_bytes(dst.read_bytes())
+            animal.to_file(dst)
 
     def _create_configuration(self) -> SystemConfiguration:
         hardware_configuration = self._hardware.config

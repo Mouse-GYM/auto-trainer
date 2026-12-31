@@ -12,6 +12,8 @@ import pytest
 
 from autotrainer.api import ApiEventKind
 from autotrainer.core.capture import CaptureProcessStatus
+from autotrainer.core.analysis import HeadbarSwitchMonitor
+from autotrainer.core.testing import feed_headbar_switch
 from top_fixtures import MockSystemMachine, FifoExitStack
 
 from autotrainer.behavior import IntertrialState
@@ -369,6 +371,17 @@ class TestSelfDisengage(MockSystemMachine):
     def headbar_pressure(self):
         return self.sensor_analysis.headbar_pressure_monitor
 
+    @property
+    def switch(self) -> HeadbarSwitchMonitor:
+        return self.sensor_analysis.headbar_switch_monitor
+
+    def set_switch(self, closed: bool):
+        start = self.get_current_perf_now()
+        last = feed_headbar_switch(self.switch.update, closed, start)
+        # the next feed or event comes one reading later, as it would on the rig
+        self.increment_perf_now(last - start + 0.012)
+        assert self.switch.is_engaged is closed
+
     def start_trial(self):
         self.mock_pose_response(pellet_seen=True)
         self.start_trial_in_tunnel(set_recording_status=True)
@@ -536,3 +549,84 @@ class TestSelfDisengage(MockSystemMachine):
         assert not machine.auto_clamp_in_progress
         assert machine.state == SystemState.cage
         assert self.has_api_event(ApiEventKind.tunnelExit)
+
+    def engage_qualified_clamp(self):
+        self.engage_clamp()
+        self.set_switch(True)
+
+    def engage_clamp_with_switch_closed(self):
+        self.start_trial()
+        self.set_switch(True)
+        self.headbar_pressure.is_engaged = True
+        self.mock_pellet_ack(until_none=True)
+        assert self.system_machine.auto_clamp_in_progress
+
+    def test_switch_opening_counts_while_load_cell_engaged(self, machine):
+        alarm = self.sensor_analysis.animal_evasion_alarm
+        alarm.default_timer_delay = None
+        alarm.start()
+        self.set_switch(False)
+        self.engage_qualified_clamp()
+        self.set_switch(False)
+        assert self.detector.self_disengage_count == 1
+        assert self.detector.is_engaged
+        assert alarm.is_engaged
+        assert self.load_cell.is_engaged
+        assert machine.auto_clamp_in_progress
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 1
+
+    def test_load_cell_exit_not_counted_while_switch_closed(self, machine, caplog):
+        self.set_switch(False)
+        self.engage_qualified_clamp()
+        with caplog.at_level(logging.WARNING):
+            self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+        assert "not counted as a break-free" in caplog.text
+        assert not machine.auto_clamp_in_progress
+
+    def test_switch_opening_after_release_not_counted(self, machine):
+        self.set_switch(False)
+        self.engage_qualified_clamp()
+        self.increment_perf_now(1)
+        machine._disengage_auto_clamp()
+        self.increment_perf_now(0.5)
+        self.set_switch(False)
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_switch_closed_before_clamp_qualifies(self, machine):
+        self.set_switch(False)
+        self.engage_clamp_with_switch_closed()
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
+
+    def test_switch_stuck_closed_uses_load_cell(self, machine):
+        self.set_switch(True)
+        self.engage_clamp()
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 1
+
+    def test_switch_not_reopened_uses_load_cell_on_next_engagement(self, machine):
+        machine.algorithm.head_clamp_config.before_reengage_delay = 0
+        self.set_switch(False)
+        self.engage_clamp_with_switch_closed()
+        self.increment_perf_now(1)
+        machine._disengage_auto_clamp()
+        self.increment_perf_now(1)
+        self.reengage_clamp()
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 1
+
+    def test_switch_reopened_qualifies_next_engagement(self, machine):
+        machine.algorithm.head_clamp_config.before_reengage_delay = 0
+        self.set_switch(False)
+        self.engage_clamp_with_switch_closed()
+        self.increment_perf_now(1)
+        machine._disengage_auto_clamp()
+        self.increment_perf_now(1)
+        self.set_switch(False)
+        self.set_switch(True)
+        self.reengage_clamp()
+        self.exit_tunnel()
+        assert self.detector.self_disengage_count == 0
