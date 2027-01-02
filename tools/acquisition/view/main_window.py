@@ -68,7 +68,6 @@ from autotrainer.behavior import TrainingMode, SystemState
 from autotrainer.behavior.behavior_algorithm import BehaviorAlgoStatus, BehaviorAlgoProps
 from autotrainer.behavior.pellet import PelletState
 
-from autotrainer.pyside.content_widget import InvokeMethod
 from autotrainer.pyside.application import call_on_gui
 
 from autotrainer.training import TrainingPlan, PlanInfo, LoadProgressResult, TrainingPhase
@@ -291,6 +290,7 @@ class MainWindow(QMainWindow):
                 except Exception as err:
                     logger.exception("app_model.capture_start failed: %s", err)
                     started = False
+                @call_on_gui
                 def after_exec_start():
                     if self._closing:
                         return
@@ -308,7 +308,7 @@ class MainWindow(QMainWindow):
                 try:
                     after_callback()
                 finally:
-                    InvokeMethod(after_exec_start)
+                    after_exec_start()
             thread = threading.Thread(target=exec_start_capture, daemon=True, name="StartAcquisition")
             self._start_capture_thread = thread
             thread.start()
@@ -335,8 +335,9 @@ class MainWindow(QMainWindow):
                     after_callback()
                 finally:
                     self._stopping = False
-                    InvokeMethod(after_exec_stop)
+                    after_exec_stop()
 
+            @call_on_gui
             def after_exec_stop():
                 self.running_status_changed.emit(False)
                 self.run_action.setEnabled(True)
@@ -702,9 +703,7 @@ class MainWindow(QMainWindow):
             if raw_dia_3d is not None:
                 raw_diamond_3d.append(raw_dia_3d)
             if time.perf_counter() - start_perf_c > calib_duration:
-                # required, to execute the function in the UI/main thread:
-                # reminder this record_offsets is executed by some thread handler/worker in some callback
-                InvokeMethod(self.on_calibrate_diamond_triangle, False)
+                self.on_calibrate_diamond_triangle(False)
                 recording = False  # ensure list aren't modified after we pass them for processing
 
         recording = True
@@ -722,7 +721,7 @@ class MainWindow(QMainWindow):
         # add new timer for eventual stop of current calib, in case no data is coming at all:
         timer = self._timer_calibrate_diamond_triangle = _diamond_triangle_calibrate_timer(
             1.2 * calib_duration,  # use slightly higher timeout for this stop than the requested calib_duration.
-            lambda: InvokeMethod(self.on_calibrate_diamond_triangle, False)
+            lambda: self.on_calibrate_diamond_triangle(False)
         )
         timer.start()
         # for i in range(15):
@@ -786,6 +785,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.Icon.Warning,
             )
 
+    @call_on_gui
     def on_calibrate_diamond_triangle(self, is_toggled, *, calib_duration: float=DEFAULT_DIAMOND_TRIANGLE_CALIB_DURATION):
         self._timer_calibrate_diamond_triangle.cancel()
         calib_run = self._diamond_triangle_calib_run

@@ -1,11 +1,5 @@
 from PySide6.QtWidgets import QWidget
 
-from autotrainer.pyside.application import call_on_gui
-
-
-def InvokeMethod(func, *args, **kwargs):
-    call_on_gui(func)(*args, **kwargs)
-
 
 class ContentWidget(QWidget):
     def __init__(self):
