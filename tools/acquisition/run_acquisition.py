@@ -40,7 +40,7 @@ def verify_configuration(configuration: Optional[Path]):
 def run_acquisition(
     args,  # see tools.acquisition.args
 ) -> int:
-    from PySide6.QtWidgets import QApplication
+    from autotrainer.pyside.application import AutoTrainerGUIApplication
 
     from autotrainer.model import EnvironmentProvider
 
@@ -52,7 +52,7 @@ def run_acquisition(
 
     args: AutoTrainerParsedArgs
 
-    app = QApplication(sys.argv)
+    app = AutoTrainerGUIApplication(sys.argv)
     app.setStyle("Fusion")
 
     if not verify_configuration(args.configuration):

@@ -4,6 +4,9 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from autotrainer.model import EnvironmentProvider
+
+from autotrainer.pyside.application import AutoTrainerGUIApplication
+
 from tools.pellet_delivery.model.app_model import AppModel
 from tools.pellet_delivery.view.main_window import MainWindow
 
@@ -23,7 +26,7 @@ def set_log_location():
 def run_pellet_delivery_ui(allow_can_emulation: bool = False) -> int:
     set_log_location()
 
-    app = QApplication(sys.argv)
+    app = AutoTrainerGUIApplication(sys.argv)
 
     EnvironmentProvider.enable_can_emulation(allow_can_emulation)
 
