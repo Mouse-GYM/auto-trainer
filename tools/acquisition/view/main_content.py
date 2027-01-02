@@ -21,7 +21,8 @@ from autotrainer.inference.analysis import IntertrialResponse
 
 from autotrainer.pyside import Separator, CardWidget
 from autotrainer.pyside.StackedContent import StackedWidget, StackedLayout
-from autotrainer.pyside.content_widget import ContentWidget, invoke_method
+from autotrainer.pyside.content_widget import ContentWidget
+from autotrainer.pyside.application import call_on_gui
 
 from autotrainer.training import TrainingPlan, TrainingPhase
 from tools.acquisition.model.app_model import AppModel
@@ -362,18 +363,18 @@ class MainContent(ContentWidget):
     def is_diagnostics_visible(self) -> bool:
         return self._is_diagnostics_visible
 
-    @invoke_method
+    @call_on_gui
     def set_is_editable(self, is_editable: bool):
         for widget in self._content_widgets:
             widget.set_is_editable(is_editable)
 
-    @invoke_method
+    @call_on_gui
     def set_is_capture_active(self, is_active: bool):
         """Capture active == acquisition started"""
         for widget in self._content_widgets:
             widget.set_is_capture_active(is_active)
 
-    @invoke_method
+    @call_on_gui
     def on_activated(self):
         self._app_model.on_activated()
 
@@ -384,7 +385,7 @@ class MainContent(ContentWidget):
         for widget in self._content_widgets:
             widget.on_activated()
 
-    @invoke_method
+    @call_on_gui
     def set_diagnostics_visible(self, is_visible: bool):
         self._diagnostics_content.setVisible(is_visible)
         self._is_diagnostics_visible = is_visible
@@ -456,7 +457,7 @@ class MainContent(ContentWidget):
             pel_x, pel_y = df_pellet.loc[r_idx, cam_name][x_y_cols]  # noqa
             self._paint_diamond(pel_x * width_f, pel_y * height_f, painter, color=Qt.GlobalColor.red)
 
-    @invoke_method
+    @call_on_gui
     def show_analysis_reach_events(
         self,
         prj: Optional[ProjectInfo],
@@ -494,7 +495,7 @@ class MainContent(ContentWidget):
             cam.camera_view.image_view.set_reach_overlay(px)
         # logger.verbose("set reach events for %s: %s events", prj, len(df_reach))
 
-    @invoke_method
+    @call_on_gui
     def _model_property_changed(self, name: str, value, _):
         app_model = self._app_model
         props = AppModel.Props
@@ -514,7 +515,7 @@ class MainContent(ContentWidget):
         elif name in {props.TRAINING_PLAN_PROP, props.TRAINING_PHASE_PROP}:
             self.training_plan_changed.emit(app_model.training_plan)
 
-    @invoke_method
+    @call_on_gui
     def _on_config_loaded(self, config):
         del config  # unused
         # only re-setting the current selected animal

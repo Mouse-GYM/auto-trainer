@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor
 from autotrainer.core import MessageHandler, get_verbose_logger
 from autotrainer.device import ColorLed
 from autotrainer.pyside import CardWidget, StatusIcon, QSwitch
-from autotrainer.pyside.content_widget import invoke_method
+from autotrainer.pyside.application import call_on_gui
 from tools.pellet_delivery.model.app_model import AppModel
 
 
@@ -160,7 +160,7 @@ class PelletStateWidget(QWidget):
         """
         )
 
-    @invoke_method
+    @call_on_gui
     def _model_property_changed(self, name: str, value, _old_value):
         app_model = self._app_model
         if name == "is_connected":

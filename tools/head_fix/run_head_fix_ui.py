@@ -1,13 +1,13 @@
 import sys
 
-from PySide6.QtWidgets import QApplication
+from autotrainer.pyside.application import AutoTrainerGUIApplication
 
 from tools.head_fix.model.app_model import AppModel
 from tools.head_fix.view.main_window import MainWindow
 
 
 def run_head_fix_ui(allow_can_emulation: bool = False) -> int:
-    app = QApplication(sys.argv)
+    app = AutoTrainerGUIApplication(sys.argv)
 
     model = AppModel()
 

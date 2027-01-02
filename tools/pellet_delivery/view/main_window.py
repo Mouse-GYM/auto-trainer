@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from autotrainer.pyside import Separator
-from autotrainer.pyside.content_widget import invoke_method
+from autotrainer.pyside.application import call_on_gui
 
 from tools.pellet_delivery.model.app_model import AppModel
 from tools.pellet_delivery.view.main_content import MainContent
@@ -106,7 +106,7 @@ class MainWindow(QMainWindow):
         self.main_content.set_diagnostics_visible(not self.main_content.is_diagnostics_visible)
         self.view_diagnostics_action.setChecked(self.main_content.is_diagnostics_visible)
 
-    @invoke_method
+    @call_on_gui
     def _model_property_changed(self, name: str, value, _old_value):
         if name == "hardware_configuration":
             self.update_status(value)
