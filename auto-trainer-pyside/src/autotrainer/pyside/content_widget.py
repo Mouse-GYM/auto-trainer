@@ -7,9 +7,6 @@ def InvokeMethod(func, *args, **kwargs):
     call_on_gui(func)(*args, **kwargs)
 
 
-invoke_method = call_on_gui
-
-
 class ContentWidget(QWidget):
     def __init__(self):
         super().__init__()

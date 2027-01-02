@@ -10,7 +10,8 @@ from autotrainer.behavior.behavior_algorithm import BehaviorAlgoProps
 from autotrainer.behavior.pellet_shift import ShiftXYZHandler
 from autotrainer.pyside import CardWidget, QSwitch
 from autotrainer.pyside.StackedContent import StackedLayout
-from autotrainer.pyside.content_widget import ContentWidget, invoke_method
+from autotrainer.pyside.content_widget import ContentWidget
+from autotrainer.pyside.application import call_on_gui
 from autotrainer.pyside.xyz_label import XYZQLabel
 from autotrainer.pyside.DayTotalCount import DailyAndTotalCountsLabel
 
@@ -252,7 +253,7 @@ class BehaviorContent(ContentWidget):
         self._behavior_model.use_current_head_magnet_position_as_baseline()
         self._app_model.save_configuration()
 
-    @invoke_method
+    @call_on_gui
     def _algorithm_property_changed(self, name, value, _):
         props = BehaviorAlgoProps
         if name == props.INTERTRIAL_ENABLED:
@@ -288,7 +289,7 @@ class BehaviorContent(ContentWidget):
         elif name == props.TOTAL_SUCCESSFUL_REACHES:
             self._successful_reaches_label.update_values(total=value)
 
-    @invoke_method
+    @call_on_gui
     def _inference_model_property_changed(self, name, value, _):
         props = self._inference_model
         if name == props.IS_ENABLED:
@@ -301,7 +302,7 @@ class BehaviorContent(ContentWidget):
             else:
                 self._model_location_label.setText("Inference model not specified")
 
-    @invoke_method
+    @call_on_gui
     def _shift_xyz_property_changed(self, name, value, _):
         if name == ShiftXYZHandler.LAST_SHIFT_XYZ:
             self._prev_pellet_shift_label.update_coordinate(value)

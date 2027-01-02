@@ -15,7 +15,8 @@ from autotrainer.core.analysis.global_animal_presence_monitor import GlobalAnima
 from autotrainer.core.configuration.alarm_configuration import EmergencyAlarmConfiguration
 from autotrainer.core.configuration.alarm_detector import AlarmDetectorConfig
 from autotrainer.pyside import CardWidget, StatusIcon
-from autotrainer.pyside.content_widget import ContentWidget, invoke_method
+from autotrainer.pyside.content_widget import ContentWidget
+from autotrainer.pyside.application import call_on_gui
 
 from tools.acquisition.model.app_model import AppModel
 from tools.acquisition.model.hardware_model import HardwareModel
@@ -180,7 +181,7 @@ class AlarmContent(ContentWidget):
         analysis.pellet_misplaced_monitor.property_changed += self._pellet_misplaced_property_changed
         analysis.system_maintenance_alarm.property_changed += self._system_maint_mon_property_changed
 
-    @invoke_method
+    @call_on_gui
     def _on_alarm_prop_changed(self, ctx: AlarmContentContext, name: str, value, _):
         self._refresh_alarm(ctx)
 
@@ -207,7 +208,7 @@ class AlarmContent(ContentWidget):
     def set_is_capture_active(self, is_active: bool):
         self._card_widget.setEnabled(is_active)
 
-    @invoke_method
+    @call_on_gui
     def _hardware_model_property_changed(self, name: str, value, _):
         if name == HardwareModel.FRONT_DOOR_PROPERTY:
             self.front_door_changed.emit(value)
@@ -216,12 +217,12 @@ class AlarmContent(ContentWidget):
         elif name == HardwareModel.DEVICE_ACK_TIMEOUT_ENGAGED:
             self.device_ack_timeout_changed.emit(value)
 
-    @invoke_method
+    @call_on_gui
     def _load_cell_property_changed(self, name: str, new_value, _):
         if name == LoadCellMonitor.IS_THRASHING_DETECTED_PROPERTY:
             self.load_cell_thrashing_changed.emit(new_value)
 
-    @invoke_method
+    @call_on_gui
     def _audio_thrashing_property_changed(self, name, new_value, _):
         if name == AudioSpectrumThrashMonitor.IS_ENGAGED:
             self.audio_thrashing_changed.emit(new_value)
@@ -233,13 +234,13 @@ class AlarmContent(ContentWidget):
         ctx.icon.setInUse(cfg.use)
         ctx.icon.setStatus(ctx.alarm.is_engaged)
 
-    @invoke_method
+    @call_on_gui
     def _pellet_misplaced_property_changed(self, name, value, _):
         mon = self._app_model.analysis.pellet_misplaced_monitor
         if name == mon.IS_ENGAGED:
             self._pellet_misplaced_status.setStatus(value)
 
-    @invoke_method
+    @call_on_gui
     def _system_maint_mon_property_changed(self, name, value, _):
         mon = self._app_model.analysis.system_maintenance_alarm
         if name == mon.MAX_PELLET_LOADED_ENGAGED:

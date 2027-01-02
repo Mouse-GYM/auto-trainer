@@ -68,7 +68,8 @@ from autotrainer.behavior import TrainingMode, SystemState
 from autotrainer.behavior.behavior_algorithm import BehaviorAlgoStatus, BehaviorAlgoProps
 from autotrainer.behavior.pellet import PelletState
 
-from autotrainer.pyside.content_widget import InvokeMethod, invoke_method
+from autotrainer.pyside.content_widget import InvokeMethod
+from autotrainer.pyside.application import call_on_gui
 
 from autotrainer.training import TrainingPlan, PlanInfo, LoadProgressResult, TrainingPhase
 
@@ -476,7 +477,7 @@ class MainWindow(QMainWindow):
         logger.info("fallback on plan %s (%s)", plan.name, plan.plan_id)
 
         self.set_training_phase_previous_next_phase_enabled(False)
-        @invoke_method
+        @call_on_gui
         def cb(result, *, error=None):
             self._refresh_prev_next_phases()
             if result:
@@ -500,7 +501,7 @@ class MainWindow(QMainWindow):
         logger.info("advance on plan %s (%s)", plan.plan_id, hex(id(plan)))
 
         self.set_training_phase_previous_next_phase_enabled(False)
-        @invoke_method
+        @call_on_gui
         def cb(result, *, error=None):
             self._refresh_prev_next_phases()
             if result:
@@ -824,7 +825,7 @@ class MainWindow(QMainWindow):
             else:
                 error = None
 
-        @invoke_method
+        @call_on_gui
         def show_result(error):
             self.run_action.setEnabled(True)
             self.make_3d_calib_action.setChecked(False)
@@ -878,7 +879,7 @@ class MainWindow(QMainWindow):
                                          args=(executor_thread,), daemon=True)
         waiter_thread.start()
 
-    @invoke_method
+    @call_on_gui
     def _show_msg_box(self, title, text, icon, *, modal: bool=False):
         box = QMessageBox()
         box.setWindowTitle(title)
@@ -942,7 +943,7 @@ class MainWindow(QMainWindow):
         self._add_box_to_open_dialogs(dialog)
         dialog.show()
 
-    @invoke_method
+    @call_on_gui
     def _on_closed_finished(self):
         if self._closed:
             return
@@ -1106,7 +1107,7 @@ class MainWindow(QMainWindow):
         action = self._reload_hw_config_action = QAction(QIcon(qta.icon("fa5s.redo")), "Reload Motor/Move Config", self)
         action.setToolTip("Re-read motor_config.yaml and move config files (Idle: applied on next Start, Running: applied now + move home)")
         def reload_motor_move_configs():
-            @invoke_method
+            @call_on_gui
             def on_reload_done(result, *, error=None):
                 self._update_reload_hw_config_action()
                 if result:
@@ -1242,7 +1243,7 @@ class MainWindow(QMainWindow):
         def training_mode_index_changed(_):
             cmb = self._training_mode_combo
             selected_mode = cmb.currentData()[0]  # unpack from tuple, see above.
-            @invoke_method
+            @call_on_gui
             def cb(result, *, error=None):
                 cmb.setEnabled(True)
                 if not result:
@@ -1270,7 +1271,7 @@ class MainWindow(QMainWindow):
             plan_id = cmb.currentData()
             selected_plan: Optional[TrainingPlan] = app_model.get_training_plan_by_id(plan_id)
             logger.debug("plan changed: %s -> %s", plan_id, selected_plan)
-            @invoke_method
+            @call_on_gui
             def cb(result, *, error=None, load_result=None):
                 cmb.setEnabled(True)
                 # NB: only reset to current if it's not a load_result
@@ -1316,7 +1317,7 @@ class MainWindow(QMainWindow):
         emergency_button.setObjectName("EmergencyButton")
         emergency_button.setStyleSheet("#EmergencyButton {background-color: red; color: white; min-width: 100px}")
 
-        @invoke_method
+        @call_on_gui
         def update_emergency_ui(is_toggled: bool, source: str):
             emergency_button.setText("Resume" if is_toggled else "Emergency")
             self.setWindowTitle(f"{self._title} - BEHAVIOR ALGORITHM PAUSED - Source: {source}" if is_toggled else self._title)
@@ -1456,7 +1457,7 @@ class MainWindow(QMainWindow):
     def _show_message(self, title: str, content: str):
         if self._closing:
             return
-        @invoke_method
+        @call_on_gui
         def show_in_gui_thread(title=title, message=content):
             if self._closing:
                 return
@@ -1474,7 +1475,7 @@ class MainWindow(QMainWindow):
             dlg.close = close
         show_in_gui_thread()
 
-    @invoke_method
+    @call_on_gui
     def _on_preferences_property_changed(self, name, value, _):
         prefs = self._preferences
         if name == prefs.LOG_LEVEL:
@@ -1487,11 +1488,11 @@ class MainWindow(QMainWindow):
             self._title = _make_window_title(prefs)
             self.setWindowTitle(self._title)
 
-    @invoke_method
+    @call_on_gui
     def _on_alarm_monitor_property_changed(self, name, value, _):
         pass
 
-    @invoke_method
+    @call_on_gui
     def _on_system_maintenance_prop_changed(self, name, value, _):
         mon = self._app_model.analysis.system_maintenance_alarm
         if name == mon.CONFIG:
@@ -1698,7 +1699,7 @@ class MainWindow(QMainWindow):
         # it's triggered every time the combo is clicked in UI
         if not name or any(name == animal.name for animal in self._app_model.animals):
             return
-        @invoke_method
+        @call_on_gui
         def cb(result, *, error=None):
             if not result:
                 self._show_message("Cannot add animal", f"Failed to add animal:\n{error}")
@@ -1712,7 +1713,7 @@ class MainWindow(QMainWindow):
         else:
             animal_id = combo.currentData()
             animal = app_model.get_animal_by_id(animal_id)
-        @invoke_method
+        @call_on_gui
         def cb(result, *, error=None, load_result=None):
             combo.setEnabled(True)
             if not result and (load_result is None or load_result == LoadProgressResult.OK):
@@ -1730,7 +1731,7 @@ class MainWindow(QMainWindow):
         # so that it's visible if/when a plan/protocol deserialize gets an issue and ask for what to do.
         self._app_model.set_selected_animal(animal, background=True, callback=cb)
 
-    @invoke_method
+    @call_on_gui
     def _refresh_animal_and_plan(self):
         app_model = self._app_model
         cur_plan = app_model.training_plan
@@ -1743,7 +1744,7 @@ class MainWindow(QMainWindow):
         with signals_blocked(animal_combo):
             animal_combo.setCurrentIndex(idx)
 
-    @invoke_method
+    @call_on_gui
     def _refresh_prev_next_phases(self):
         attached = self._app_model.attached_plan
         if attached is None or self._app_model.training_mode != TrainingMode.MANUAL_WITH_PROTOCOL:
@@ -1760,11 +1761,11 @@ class MainWindow(QMainWindow):
             # logger.debug("setting %s enabled to %s", direction, can_do)
             action.setEnabled(can_do)
 
-    @invoke_method
+    @call_on_gui
     def _on_day_changed(self, day: date):
         self._set_reset_cage_clean_text()
 
-    @invoke_method
+    @call_on_gui
     def _on_app_model_property_changed(self, name: str, value, prev_value):
         app_model = self._app_model
         props = app_model.Props
@@ -1912,7 +1913,7 @@ class MainWindow(QMainWindow):
         elif name == props.TRAINING_PHASE:
             self._refresh_prev_next_phases()
 
-    @invoke_method
+    @call_on_gui
     def _reload_animals(self, animals: List[AnimalSubject]):
         # get current selected animal before adding them,
         # given when adding that's modifying the currently selected one too,
@@ -1948,13 +1949,13 @@ class MainWindow(QMainWindow):
         # controlled via console and file handlers now
         get_console_handler().setLevel(value)
 
-    @invoke_method
+    @call_on_gui
     def _on_inference_property_changed(self, name: str, value, old_value):
         inference = self._app_model.inference
         if name == inference.STATUS:
             self.calib_diamond_triangle_action.setEnabled(value == InferenceStatus.live)
 
-    @invoke_method
+    @call_on_gui
     def _on_hardware_property_changed(self, property_name: str, value, _):
         hard = self._app_model.hardware
         if property_name == hard.HEAD_MAGNET_INTENSITY:
@@ -1965,13 +1966,13 @@ class MainWindow(QMainWindow):
             self._status_label_pos.update_coordinate(hard.last_dcs_position)
             self._status_label_send_pos.update_coordinate(hard.last_dcs_set_position)
 
-    @invoke_method
+    @call_on_gui
     def _on_behavior_algo_property_changed(self, name: str, value, _):
         props = BehaviorAlgoProps
         if name == props.CAGE_CLEAN_CONFIG:
             self._set_reset_cage_clean_text()
 
-    @invoke_method
+    @call_on_gui
     def _on_autoclamp_evasion_property_changed(self, name: str, value, _):
         det = self._app_model.analysis.autoclamp_evasion_detector
         # if name in (det.IS_ENGAGED, det.CONFIG, det.PELLETS_CONSUMED):
@@ -1981,7 +1982,7 @@ class MainWindow(QMainWindow):
         dct = self._training_plan_index_by_plan_id
         return dct.get(plan_id, len(dct))  # NB: the last is the empty/none selected.
 
-    @invoke_method
+    @call_on_gui
     def _set_training_plans(self, plans: List[PlanInfo]):
         with signals_blocked(self._training_plan_combo):
             self.__set_training_plans(plans)
@@ -2015,12 +2016,12 @@ class MainWindow(QMainWindow):
         plan_combo_index = self._get_training_plan_combo_index(plan_id)
         combo.setCurrentIndex(plan_combo_index)
 
-    @invoke_method
+    @call_on_gui
     def _on_app_model_configuration_loaded(self, config: SystemConfiguration):
         app_model = self._app_model
         self._set_training_plans(app_model.training_plans)
 
-    @invoke_method
+    @call_on_gui
     def _on_inference_analysis_result_ready(self, prj: ProjectInfo, rsp: IntertrialResponse):
         # logger.debug("enabling show_reach_event_action, rsp=%s", rsp)
         self._previous_intertrial_analysis_rsp = (prj, rsp)
@@ -2069,7 +2070,7 @@ class MainWindow(QMainWindow):
 
         self.__on_training_plan_deserialized2(animal, plan, msg)
 
-    @invoke_method
+    @call_on_gui
     def __on_training_plan_deserialized2(self, animal: AnimalSubject, plan: TrainingPlan, msg: str):
         app_model = self._app_model
         msg_box = QMessageBox(self)

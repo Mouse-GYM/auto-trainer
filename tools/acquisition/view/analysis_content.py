@@ -11,7 +11,8 @@ from autotrainer.core.logging import get_verbose_logger
 from autotrainer.core import PerfMonitor, SensorAnalysis, LoadCellMonitor, Offset3DTuple, SystemMessageHandler
 from autotrainer.pyside import PGWidget, CardWidget, QtIndicator
 from autotrainer.pyside.StackedContent import StackedLayout
-from autotrainer.pyside.content_widget import ContentWidget, invoke_method
+from autotrainer.pyside.content_widget import ContentWidget
+from autotrainer.pyside.application import call_on_gui
 
 from tools.acquisition.model.hardware_model import HardwareModel
 from tools.acquisition.model.inference_model import InferenceModel
@@ -232,7 +233,7 @@ class AnalysisContent(ContentWidget):
         if is_active:
             self._perf_monitor.reset()
 
-    @invoke_method
+    @call_on_gui
     def use_cache(self):
         selected = self._selected_graph
         for plot_name, plot in self._measurement_plots.items():
@@ -251,7 +252,7 @@ class AnalysisContent(ContentWidget):
         else:
             logger.warning("graph None")
 
-    @invoke_method
+    @call_on_gui
     def _measurement_received(
         self,
         measurements: List[HeadFixMeasurement],
@@ -272,7 +273,7 @@ class AnalysisContent(ContentWidget):
                 plot.cache_data(values)
                 break
 
-    @invoke_method
+    @call_on_gui
     def _audio_received(self, spectrum):
         selected = self._selected_graph
         if selected is not None and selected.name == _audio_graph.name:
@@ -280,7 +281,7 @@ class AnalysisContent(ContentWidget):
             audio_plot.replace_cache(
                 [(idx, v) for idx, v in enumerate(spectrum)])
 
-    @invoke_method
+    @call_on_gui
     def _load_cell_monitor_property_changed(self, name, value, _):
         if name == LoadCellMonitor.IS_ENGAGED_PROPERTY:
             if value:
@@ -290,17 +291,17 @@ class AnalysisContent(ContentWidget):
         elif name == LoadCellMonitor.LOAD_CELL_ENGAGED_THRESHOLD_PROPERTY:
             self._load_cell_engaged_threshold_spinbox.setValue(value)
 
-    @invoke_method
+    @call_on_gui
     def _diamond_triangle_offset_changed(self, offset: Optional[Offset3DTuple]):
         self.diamond_triangle_offset_changed.emit(_render_offset_3d_value(offset))
 
-    @invoke_method
+    @call_on_gui
     def _star_triangle_offset_changed(self, offset: Optional[Offset3DTuple]):
         self.star_triangle_offset_changed.emit(
             "n/a" if offset is None else f"{offset.distance:.1f} mm"
         )
 
-    @invoke_method
+    @call_on_gui
     def _on_user_pref_changed(self, name: str, value, old_value):
         if name == UserPreferences.MEASUREMENT_GRAPH:
             self.measurement_graph_changed.emit(value)

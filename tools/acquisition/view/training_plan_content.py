@@ -10,7 +10,7 @@ from autotrainer.pyside.StackedContent import StackedWidget
 
 from autotrainer.training import TrainingPlan
 
-from autotrainer.pyside.content_widget import invoke_method
+from autotrainer.pyside.application import call_on_gui
 
 logger = get_verbose_logger(__name__)
 
@@ -65,7 +65,7 @@ class TrainingPlanContent(StackedWidget):
                     widget.setStyleSheet("")
         self.update()
 
-    @invoke_method
+    @call_on_gui
     def set_training_plan(self, plan: Optional[TrainingPlan]):
         logger.verbose("Setting training plan to %s", plan)
         if plan is None:
